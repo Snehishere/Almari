@@ -4,7 +4,7 @@
 
 ## Showcase
 
-<video src="almari-promo-v2.mp4" controls width="100%"></video>
+![Almari Promo](almari-promo-v2.gif)
 
 ## Install Almari
 
