@@ -4,7 +4,9 @@
 
 ## Showcase
 
-![Almari Promo](almari-promo-v2.gif)
+Check out the demo below:
+
+https://github.com/user-attachments/assets/b47f6d3f-5619-482a-9285-b17b2b516104
 
 ## Install Almari
 
