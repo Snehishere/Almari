@@ -2,6 +2,10 @@
 
 **One inventory for every application on your Linux system — and a safe way to remove them.**
 
+## Showcase
+
+<video src="almari-promo-v2.mp4" controls width="100%"></video>
+
 ## Install Almari
 
 ### Quick Install (All Linux Distros — GUI + CLI + TUI, no `sudo`)
