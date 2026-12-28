@@ -1,0 +1,11 @@
+Loading repository data...
+Reading installed packages...
+
+S  | Name                 | Summary                              | Type
+---+----------------------+--------------------------------------+--------
+i+ | firefox              | Mozilla Firefox Web Browser          | package
+i  | libfoo1              | Automatic dependency library         | package
+i+ | htop                 |                                      | package
+i+ | nano                 | Command line editor                  | package
+i  | libbar2              | Another automatic library            | package
+i+ | pattern:gnome        | GNOME Desktop                        | pattern

@@ -1,0 +1,15 @@
+[package]
+name = "almari-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Almari TUI: interactive terminal dashboard for installed Linux applications"
+
+[[bin]]
+name = "almari-tui"
+path = "src/main.rs"
+
+[dependencies]
+almari-core = { path = "../core" }
+ratatui.workspace = true

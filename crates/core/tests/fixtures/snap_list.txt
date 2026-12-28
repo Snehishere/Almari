@@ -1,0 +1,11 @@
+Name                       Version           Rev    Tracking       Publisher               Notes
+snapd                      2.63              21759  latest/stable  canonical✓              snapd
+snapd-desktop-integration  0.9               253    latest/stable  canonical✓              -
+mesa-2404                  24.0.9            143    latest/stable  canonical✓              -
+kde-frameworks-5-core18    5.102.0           3      latest/stable  kde✓                    -
+gnome-46-2404              46.0              104    latest/stable  canonical✓              -
+core22                     20240408          1380   latest/stable  canonical✓              base
+firefox                    128.0.3-1         4650   latest/stable  mozilla✓                classic
+code                       1.96.0            150    latest/stable  snapcraft✓              classic,disabled
+hello-world                6.1               29     latest/stable  canonical✓              -
+spotify                    1.2.31.1205       77     latest/stable  spotify✓                -

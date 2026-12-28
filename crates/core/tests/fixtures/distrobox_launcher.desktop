@@ -1,0 +1,17 @@
+[Desktop Entry]
+Name=Ubuntu Dev
+GenericName=Terminal entering Ubuntu Dev
+Comment=Terminal entering Ubuntu Dev
+Categories=Distrobox;System;Utility
+Exec=/usr/bin/distrobox enter  ubuntu-dev
+Icon=/home/user/.local/share/icons/distrobox/ubuntu.png
+Keywords=distrobox;
+NoDisplay=false
+Terminal=true
+TryExec=/usr/bin/distrobox
+Type=Application
+Actions=Remove;
+
+[Desktop Action Remove]
+Name=Remove Ubuntu Dev from system
+Exec=/usr/bin/distrobox rm  ubuntu-dev

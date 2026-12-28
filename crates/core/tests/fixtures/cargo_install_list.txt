@@ -1,0 +1,9 @@
+bat v0.26.1:
+    bat
+cargo-edit v0.12.3:
+    cargo-add
+    cargo-rm
+my-tool v0.1.0 (/home/user/src/my-tool):
+    mytool
+ripgrep v14.1.1 (https://github.com/example/ripgrep#abcdef0):
+    rg

@@ -1,0 +1,34 @@
+# Maintainer: Snehishere <snehishere@users.noreply.github.com>
+pkgname=almari-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Universal Linux app inventory across GUI, CLI, Flatpak, Snap, Distrobox, and native packages"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Snehishere/Almari"
+license=('MIT')
+provides=('almari')
+conflicts=('almari')
+depends=('gtk4>=4.12' 'libadwaita>=1.5' 'glibc' 'gcc-libs')
+optdepends=(
+  'flatpak: Flatpak discovery and removal'
+  'snapd: Snap discovery and removal'
+  'distrobox: Distrobox containers and exported apps'
+  'nix: Nix profile packages'
+)
+source_x86_64=("${url}/releases/download/v${pkgver}/almari-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("${url}/releases/download/v${pkgver}/almari-aarch64-unknown-linux-gnu.tar.gz")
+# Replace with the real sha256sums printed by `sha256sum` once the v0.1.0
+# release assets are published.
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  install -Dm755 "${srcdir}/almari" "${pkgdir}/usr/bin/almari"
+  install -Dm755 "${srcdir}/almari-tui" "${pkgdir}/usr/bin/almari-tui"
+  install -Dm755 "${srcdir}/almari-gui" "${pkgdir}/usr/bin/almari-gui"
+  install -Dm644 "${srcdir}/almari.desktop" "${pkgdir}/usr/share/applications/almari.desktop"
+  install -Dm644 "${srcdir}/almari.svg" "${pkgdir}/usr/share/icons/hicolor/scalable/apps/almari.svg"
+  install -Dm644 "${srcdir}/io.github.almari.Almari.metainfo.xml" \
+    "${pkgdir}/usr/share/metainfo/io.github.almari.Almari.metainfo.xml"
+  install -Dm644 "${srcdir}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

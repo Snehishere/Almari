@@ -1,0 +1,11 @@
+# explicit top-level packages
+alpine-base
+nano
+curl>=8.0
+firefox@edge
+gtk+3.0~3.24
+cmd:sh
+so:libc.musl-x86_64.so.1
+pc:zlib
+htop=3.3.0-r0
+!conflicting-pkg

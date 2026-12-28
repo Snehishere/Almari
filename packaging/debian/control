@@ -1,0 +1,34 @@
+Source: almari
+Section: admin
+Priority: optional
+Maintainer: Snehishere <snehishere@users.noreply.github.com>
+Build-Depends:
+ cargo,
+ rustc,
+ pkg-config,
+ libgtk-4-dev (>= 4.12),
+ libadwaita-1-dev (>= 1.5),
+ desktop-file-utils,
+ debhelper-compat (= 13),
+Standards-Version: 4.7.0
+Homepage: https://github.com/Snehishere/Almari
+Rules-Requires-Root: no
+
+Package: almari
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+ libgtk-4-1 (>= 4.12),
+ libadwaita-1-0 (>= 1.5),
+Recommends: flatpak
+Suggests: distrobox, snapd
+Description: Inventory and safely uninstall applications from every Linux package source
+ Almari builds a complete, deduplicated inventory of installed applications:
+ native package managers (DNF, APT, Pacman, Zypper, APK), Flatpak, Snap,
+ Distrobox, AppImages, developer toolchains (Cargo, pipx, npm, Homebrew),
+ local binaries and .desktop-only entries.
+ .
+ It ships a GNOME (GTK 4 + libadwaita) app, a terminal UI and a CLI, all
+ sharing one safety-first uninstall flow with dry-run previews and typed
+ confirmation for protected system components.

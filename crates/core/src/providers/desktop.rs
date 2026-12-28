@@ -1,0 +1,158 @@
+//! XDG desktop-entry provider: every visible `.desktop` application on the
+//! system. These records are the raw GUI inventory that the deduplication
+//! engine merges into Flatpak, Snap, Distrobox, AppImage and native package
+//! records (or leaves as "Desktop entry" apps when nothing else owns them).
+
+use super::AppSource;
+use crate::desktop::{self, DesktopEntry};
+use crate::model::{AppType, InstalledApp, SourceKind};
+use std::path::PathBuf;
+
+pub struct DesktopProvider {
+    dirs: Vec<PathBuf>,
+}
+
+impl DesktopProvider {
+    pub fn new() -> Self {
+        Self {
+            dirs: crate::paths::desktop_application_dirs(),
+        }
+    }
+
+    /// Test constructor using explicit directories (priority order).
+    pub fn with_dirs(dirs: Vec<PathBuf>) -> Self {
+        Self { dirs }
+    }
+
+    /// Uniform registry constructor: this provider only reads the filesystem
+    /// and does not need a command runner.
+    pub fn with_runner(_runner: std::sync::Arc<dyn crate::exec::CommandRunner>) -> Self {
+        Self::new()
+    }
+}
+
+impl Default for DesktopProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppSource for DesktopProvider {
+    fn name(&self) -> &'static str {
+        "XDG Desktop"
+    }
+
+    fn is_available(&self) -> bool {
+        self.dirs.iter().any(|dir| dir.is_dir())
+    }
+
+    fn scan(&self) -> Result<Vec<InstalledApp>, super::ProviderError> {
+        Ok(desktop::scan_desktop_entries_in(&self.dirs)
+            .iter()
+            .map(app_from_desktop_entry)
+            .collect())
+    }
+}
+
+/// Convert a parsed desktop entry into an unmerged DesktopOnly record.
+pub fn app_from_desktop_entry(entry: &DesktopEntry) -> InstalledApp {
+    let mut app = InstalledApp::new(SourceKind::DesktopOnly, &entry.id, &entry.name)
+        .with_app_type(AppType::Gui)
+        .with_optional_description(
+            entry.comment.clone().or_else(|| entry.generic_name.clone()),
+        )
+        .with_desktop_file(entry.path.clone())
+        .with_optional_icon(entry.icon.clone())
+        .with_origin("XDG desktop entry");
+    if let Some(exec_path) = entry.resolved_exec_path() {
+        app = app.with_exec_path(exec_path);
+    }
+    app
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "almari-desktop-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn provider_merges_user_override_and_skips_hidden_entries() {
+        let root = unique_temp_dir("provider");
+        let user_dir = root.join("user");
+        let system_dir = root.join("system");
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::create_dir_all(&system_dir).unwrap();
+
+        // System copy of demo-browser.desktop is overridden by the user copy below.
+        std::fs::write(
+            system_dir.join("demo-browser.desktop"),
+            include_str!("../../tests/fixtures/desktop_demo.desktop"),
+        )
+        .unwrap();
+        let mut user_zen = include_str!("../../tests/fixtures/desktop_demo.desktop").to_string();
+        user_zen = user_zen.replace("Name=Demo Browser", "Name=Demo Browser (User)");
+        // Point Exec at a real executable so exec_path resolves.
+        let real_exec = root.join("fake-browser");
+        std::fs::write(&real_exec, b"#!/bin/sh\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&real_exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let user_zen = user_zen
+            .lines()
+            .map(|line| {
+                if line.starts_with("Exec=") {
+                    format!("Exec={} %u", real_exec.display())
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(user_dir.join("demo-browser.desktop"), user_zen).unwrap();
+        std::fs::write(
+            system_dir.join("hidden.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Hidden\nExec=/bin/true\nNoDisplay=true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            user_dir.join("demo-viewer.desktop"),
+            include_str!("../../tests/fixtures/distrobox_export.desktop"),
+        )
+        .unwrap();
+
+        let provider = DesktopProvider::with_dirs(vec![user_dir.clone(), system_dir.clone()]);
+        let mut apps = provider.scan().unwrap();
+        apps.sort_by(|a, b| a.id.cmp(&b.id));
+        let ids: Vec<&str> = apps.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["demo-browser", "demo-viewer"]);
+
+        let zen = apps.iter().find(|a| a.id == "demo-browser").unwrap();
+        assert_eq!(zen.uid, "desktoponly:demo-browser");
+        assert_eq!(zen.name, "Demo Browser (User)");
+        assert_eq!(zen.primary_source(), SourceKind::DesktopOnly);
+        assert_eq!(zen.app_type, AppType::Gui);
+        assert!(zen.desktop_file.as_ref().unwrap().starts_with(&user_dir));
+        assert_eq!(
+            zen.exec_path.as_deref(),
+            Some(real_exec.canonicalize().unwrap().to_string_lossy().as_ref())
+        );
+        assert!(zen.uninstall_cmd.is_empty());
+        assert!(!zen.can_uninstall());
+        assert!(zen.icon_name.is_some());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

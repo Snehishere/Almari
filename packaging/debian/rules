@@ -1,0 +1,26 @@
+#!/usr/bin/make -f
+# Build Almari with Cargo and stage binaries + desktop assets under debian/tmp.
+# debian/almari.install then maps the staged files into the binary package.
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	# Cargo needs no configure step.
+
+override_dh_auto_build:
+	cargo build --release --workspace --locked
+
+override_dh_auto_test:
+	cargo test --release --workspace --locked
+
+override_dh_auto_install:
+	install -Dm755 target/release/almari debian/tmp/usr/bin/almari
+	install -Dm755 target/release/almari-tui debian/tmp/usr/bin/almari-tui
+	install -Dm755 target/release/almari-gui debian/tmp/usr/bin/almari-gui
+	install -Dm644 packaging/almari.desktop \
+		debian/tmp/usr/share/applications/almari.desktop
+	install -Dm644 packaging/io.github.almari.Almari.metainfo.xml \
+		debian/tmp/usr/share/metainfo/io.github.almari.Almari.metainfo.xml
+	install -Dm644 packaging/almari.svg \
+		debian/tmp/usr/share/icons/hicolor/scalable/apps/almari.svg

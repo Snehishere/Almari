@@ -1,0 +1,14 @@
+[Desktop Entry]
+Name=Demo Browser
+Comment=Example web browser entry
+Exec=/opt/demo-browser/demo-browser %u
+Icon=demo-browser
+Terminal=false
+StartupNotify=true
+NoDisplay=false
+Type=Application
+Categories=Network;WebBrowser;
+
+[Desktop Action new-window]
+Name=Open a New Window
+Exec=/opt/demo-browser/demo-browser --new-window %u

@@ -1,0 +1,65 @@
+Name            : firefox
+Version         : 133.0-1
+Description     : Fast, Private & Safe Web Browser
+Architecture    : x86_64
+URL             : https://www.mozilla.org/firefox/
+Licenses        : MPL-2.0
+Groups          : None
+Provides        : None
+Depends On      : gtk3  nss  libxt  startup-notification
+Optional Deps   : None
+Required By     : None
+Optional For    : None
+Conflicts With  : None
+Replaces        : None
+Installed Size  : 272.45 MiB
+Packager        : Arch Linux Bug Wrangler
+Build Date      : Mon 02 Dec 2024 12:00:00 AM UTC
+Install Date    : Tue 03 Dec 2024 09:15:00 AM UTC
+Install Reason  : Explicitly installed
+Install Script  : No
+Validated By    : Signature
+
+Name            : vim
+Version         : 9.1.0866-1
+Description     : Vi Improved, a highly configurable text editor
+Architecture    : x86_64
+URL             : https://www.vim.org/
+Licenses        : Vim
+Groups          : None
+Provides        : None
+Depends On      : vim-runtime  gpm  libgcrypt  ncurses
+Optional Deps   : None
+Required By     : None
+Optional For    : None
+Conflicts With  : None
+Replaces        : None
+Installed Size  : 4.32 MiB
+Packager        : Arch Linux Bug Wrangler
+Build Date      : Mon 02 Dec 2024 12:00:00 AM UTC
+Install Date    : Tue 03 Dec 2024 09:16:00 AM UTC
+Install Reason  : Explicitly installed
+Install Script  : No
+Validated By    : Signature
+
+Name            : nano
+Version         : 8.2-1
+Description     : Command line editor
+Architecture    : x86_64
+URL             : https://www.nano-editor.org/
+Licenses        : GPL-3.0-or-later
+Groups          : None
+Provides        : None
+Depends On      : ncurses  file
+Optional Deps   : None
+Required By     : None
+Optional For    : None
+Conflicts With  : None
+Replaces        : None
+Installed Size  : 2.61 MiB
+Packager        : Arch Linux Bug Wrangler
+Build Date      : Mon 02 Dec 2024 12:00:00 AM UTC
+Install Date    : Tue 03 Dec 2024 09:17:00 AM UTC
+Install Reason  : Explicitly installed
+Install Script  : No
+Validated By    : Signature

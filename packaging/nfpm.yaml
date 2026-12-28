@@ -1,0 +1,45 @@
+name: "almari"
+arch: "${NFPM_ARCH}" # amd64 or arm64 (nFPM maps these to x86_64/aarch64 for RPM)
+platform: "linux"
+version: "${NFPM_VERSION}"
+release: "1"
+section: "utils"
+priority: "optional"
+maintainer: "Snehishere <snehishere@users.noreply.github.com>"
+vendor: "Almari contributors"
+description: "Universal Linux installed apps inventory (GUI, CLI, TUI)"
+homepage: "https://github.com/Snehishere/Almari"
+license: "MIT"
+contents:
+  - src: "./dist/stage/almari"
+    dst: "/usr/bin/almari"
+    file_info: { mode: 0755 }
+  - src: "./dist/stage/almari-tui"
+    dst: "/usr/bin/almari-tui"
+    file_info: { mode: 0755 }
+  - src: "./dist/stage/almari-gui"
+    dst: "/usr/bin/almari-gui"
+    file_info: { mode: 0755 }
+  - src: "./packaging/almari.desktop"
+    dst: "/usr/share/applications/almari.desktop"
+    file_info: { mode: 0644 }
+  - src: "./packaging/almari.svg"
+    dst: "/usr/share/icons/hicolor/scalable/apps/almari.svg"
+    file_info: { mode: 0644 }
+  - src: "./packaging/io.github.almari.Almari.metainfo.xml"
+    dst: "/usr/share/metainfo/io.github.almari.Almari.metainfo.xml"
+    file_info: { mode: 0644 }
+  - src: "./LICENSE"
+    dst: "/usr/share/doc/almari/LICENSE"
+    file_info: { mode: 0644 }
+overrides:
+  deb:
+    depends:
+      - libgtk-4-1 (>= 4.12)
+      - libadwaita-1-0 (>= 1.5)
+      - libc6 (>= 2.39)
+  rpm:
+    depends:
+      - gtk4 >= 4.12
+      - libadwaita >= 1.5
+      - glibc >= 2.39

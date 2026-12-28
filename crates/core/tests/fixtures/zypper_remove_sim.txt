@@ -1,0 +1,10 @@
+Loading repository data...
+Reading installed packages...
+Resolving package dependencies...
+
+The following 3 packages are going to be REMOVED:
+  firefox  libfoo  libbar
+
+3 packages to remove.
+After the operation, 180.5 MiB will be freed.
+Continue? [y/n/v/...? shows all options] (y):

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Almari
+GenericName=Installed Apps Inventory
+Comment=View, search, inspect, and safely uninstall all installed Linux GUI, CLI, Flatpak, Snap, Distrobox, and native apps
+Exec=almari-gui
+Icon=almari
+Terminal=false
+Categories=System;Utility;PackageManager;
+Keywords=apps;inventory;flatpak;rpm;deb;pacman;snap;distrobox;uninstall;
+StartupNotify=true
+StartupWMClass=io.github.almari.Almari
+X-GNOME-UsesSingleWindow=true

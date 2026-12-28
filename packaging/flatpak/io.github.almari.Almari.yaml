@@ -1,0 +1,44 @@
+app-id: io.github.almari.Almari
+runtime: org.gnome.Platform
+# GNOME 49 runtime ships libadwaita 1.8 (Almari needs libadwaita 1.5+).
+runtime-version: '49'
+sdk: org.gnome.Sdk
+command: almari-gui
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --talk-name=org.freedesktop.Flatpak
+  - --system-talk-name=org.freedesktop.PackageKit
+  # pkexec needs to reach polkit from inside the sandbox
+  - --talk-name=org.freedesktop.PolicyKit1
+  # Read user-visible package manager data
+  - --filesystem=host-os
+  - --filesystem=~/.local/share/applications:ro
+  - --filesystem=~/.local/bin:ro
+  - --filesystem=~/.local/share/flatpak:ro
+  - --filesystem=~/Applications:ro
+modules:
+  - name: almari
+    buildsystem: simple
+    build-options:
+      # Cargo fetches crates from crates.io; remove once you vendor sources
+      # (e.g. flatpak-cargo-generator.py -> cargo-sources.json).
+      build-args:
+        - --share=network
+    build-commands:
+      - cargo build --release --workspace --locked
+      - install -Dm755 target/release/almari -t /app/bin
+      - install -Dm755 target/release/almari-tui -t /app/bin
+      - install -Dm755 target/release/almari-gui -t /app/bin
+      # Flatpak expects the desktop file, AppStream metadata and icon to be
+      # named after the app ID. The canonical repo assets use the generic
+      # Almari names, so adapt them here.
+      - mkdir -p /app/share/applications /app/share/metainfo /app/share/icons/hicolor/scalable/apps
+      - sed 's/^Icon=almari$/Icon=io.github.almari.Almari/' packaging/almari.desktop > /app/share/applications/io.github.almari.Almari.desktop
+      - sed 's#<launchable type="desktop-id">almari.desktop</launchable>#<launchable type="desktop-id">io.github.almari.Almari.desktop</launchable>#' packaging/io.github.almari.Almari.metainfo.xml > /app/share/metainfo/io.github.almari.Almari.metainfo.xml
+      - install -Dm644 packaging/almari.svg /app/share/icons/hicolor/scalable/apps/io.github.almari.Almari.svg
+    sources:
+      - type: dir
+        path: ../..

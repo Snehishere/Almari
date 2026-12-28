@@ -1,0 +1,2 @@
+(1/2) Purging nano (7.2-r0)
+(2/2) Purging libfoo (1.0-r0)

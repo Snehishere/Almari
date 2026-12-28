@@ -1,0 +1,26 @@
+{
+  "elements": {
+    "firefox": {
+      "active": true,
+      "attrPath": "legacyPackages.x86_64-linux.firefox",
+      "originalUrl": "flake:nixpkgs",
+      "storePaths": ["/nix/store/4q0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-firefox-133.0"],
+      "url": "flake:nixpkgs"
+    },
+    "path:/nix/store/abc-hello-2.12.1": {
+      "active": true,
+      "attrPath": "legacyPackages.x86_64-linux.hello",
+      "originalUrl": "flake:nixpkgs",
+      "storePaths": ["/nix/store/abc-hello-2.12.1"],
+      "url": "flake:nixpkgs"
+    },
+    "ripgrep": {
+      "active": true,
+      "attrPath": "legacyPackages.x86_64-linux.ripgrep",
+      "originalUrl": "flake:nixpkgs",
+      "storePaths": ["/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-ripgrep-14.1.1"],
+      "url": "flake:nixpkgs"
+    }
+  },
+  "version": 3
+}

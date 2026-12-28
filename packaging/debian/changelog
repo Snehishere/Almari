@@ -1,0 +1,11 @@
+almari (0.1.0-1) unstable; urgency=medium
+
+  * Initial release.
+    - 16 discovery providers (native package managers, Flatpak, Snap, Nix,
+      Distrobox, AppImage, developer toolchains, local binaries, .desktop)
+    - Four-stage deduplication and GUI/CLI/Other classification
+    - Safety-first uninstall flow with dry-run previews, warnings, typed
+      confirmation for protected components and post-removal verification
+    - GNOME (GTK 4 + libadwaita) app, terminal UI and CLI
+
+ -- Snehishere <snehishere@users.noreply.github.com>  Sun, 27 Dec 2026 00:00:00 +0000

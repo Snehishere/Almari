@@ -1,0 +1,25 @@
+{
+  "name": "lib",
+  "path": "/home/user/.nvm/versions/node/v22.11.0/lib/node_modules",
+  "dependencies": {
+    "typescript": {
+      "version": "5.6.3",
+      "resolved": "https://registry.npmjs.org/typescript/-/typescript-5.6.3.tgz",
+      "overridden": false
+    },
+    "@angular/cli": {
+      "version": "19.0.2",
+      "resolved": "https://registry.npmjs.org/@angular/cli/-/cli-19.0.2.tgz",
+      "overridden": false
+    },
+    "npm": {
+      "version": "10.9.0"
+    },
+    "corepack": {
+      "version": "0.29.0"
+    },
+    "pnpm": {
+      "version": "9.12.2"
+    }
+  }
+}

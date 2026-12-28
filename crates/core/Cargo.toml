@@ -1,0 +1,18 @@
+[package]
+name = "almari-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Almari: core discovery, deduplication and safe uninstall engine"
+
+[lib]
+name = "almari"
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+flate2.workspace = true

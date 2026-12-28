@@ -1,0 +1,6 @@
+usr/bin/almari
+usr/bin/almari-tui
+usr/bin/almari-gui
+usr/share/applications/almari.desktop
+usr/share/metainfo/io.github.almari.Almari.metainfo.xml
+usr/share/icons/hicolor/scalable/apps/almari.svg

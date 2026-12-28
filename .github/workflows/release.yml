@@ -1,0 +1,120 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            nfpm_arch: amd64
+            nfpm_bin_arch: x86_64
+            rpm_arch: x86_64
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            nfpm_arch: arm64
+            nfpm_bin_arch: arm64
+            rpm_arch: aarch64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux GUI build dependencies
+        # Ubuntu 24.04 provides GTK 4.14 and libadwaita 1.5, which satisfy
+        # Almari's minimum build requirements (GTK >= 4.12, libadwaita >= 1.5).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc pkg-config libgtk-4-dev libadwaita-1-dev desktop-file-utils
+
+      - name: Validate desktop entry
+        run: desktop-file-validate packaging/almari.desktop
+
+      - name: Build release workspace
+        run: cargo build --workspace --release --locked --target ${{ matrix.target }}
+
+      - name: Run test suite
+        run: cargo test --workspace --release --locked --target ${{ matrix.target }}
+
+      - name: Stage binaries & desktop assets
+        run: |
+          mkdir -p dist/stage
+          cp "target/${{ matrix.target }}/release/almari" dist/stage/almari
+          cp "target/${{ matrix.target }}/release/almari-tui" dist/stage/almari-tui
+          cp "target/${{ matrix.target }}/release/almari-gui" dist/stage/almari-gui
+          cp packaging/almari.desktop dist/stage/almari.desktop
+          cp packaging/almari.svg dist/stage/almari.svg
+          cp packaging/io.github.almari.Almari.metainfo.xml dist/stage/io.github.almari.Almari.metainfo.xml
+          cp LICENSE dist/stage/LICENSE
+          tar -czf "almari-${{ matrix.target }}.tar.gz" -C dist/stage \
+            almari almari-tui almari-gui almari.desktop almari.svg \
+            io.github.almari.Almari.metainfo.xml LICENSE
+
+      - name: Install nFPM
+        env:
+          NFPM_VERSION: v2.49.2
+          NFPM_BIN_ARCH: ${{ matrix.nfpm_bin_arch }}
+        run: |
+          curl -fsSL \
+            "https://github.com/goreleaser/nfpm/releases/download/${NFPM_VERSION}/nfpm_${NFPM_VERSION#v}_Linux_${NFPM_BIN_ARCH}.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin nfpm
+          nfpm --version
+
+      - name: Build .deb and .rpm packages
+        env:
+          NFPM_ARCH: ${{ matrix.nfpm_arch }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
+        run: |
+          VERSION_CLEAN="${GITHUB_REF_NAME#v}"
+          NFPM_VERSION="$VERSION_CLEAN" nfpm package -f packaging/nfpm.yaml -p deb \
+            -t "almari_${VERSION_CLEAN}_${NFPM_ARCH}.deb"
+          NFPM_VERSION="$VERSION_CLEAN" nfpm package -f packaging/nfpm.yaml -p rpm \
+            -t "almari-${VERSION_CLEAN}-1.${RPM_ARCH}.rpm"
+          ls -lh almari-*.tar.gz almari_*.deb almari-*.rpm
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.target }}
+          path: |
+            almari-${{ matrix.target }}.tar.gz
+            almari_*_${{ matrix.nfpm_arch }}.deb
+            almari-*-1.${{ matrix.rpm_arch }}.rpm
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/almari-*.tar.gz
+            dist/almari_*_*.deb
+            dist/almari-*-1.*.rpm
+          fail_on_unmatched_files: true
+          generate_release_notes: true

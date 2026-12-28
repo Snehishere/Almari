@@ -1,0 +1,9 @@
+/target/
+/dist/
+/build-dir/
+/.flatpak-builder/
+*.deb
+*.rpm
+*.tar.gz
+*.AppImage
+packaging/cargo-sources.json

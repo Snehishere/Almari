@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.almari.Almari</id>
+  <name>Almari</name>
+  <summary>Inspect and safely uninstall applications from every Linux package source</summary>
+  <description>
+    <p>
+      Almari builds a complete inventory of the applications installed on a Linux
+      system — from the native package manager (DNF, APT, Pacman, Zypper, APK),
+      through Flatpak, Snap, Distrobox and AppImages, to developer toolchains
+      such as Cargo, pipx, npm and Homebrew, plus anything living in
+      ~/.local/bin or registered only by a .desktop entry.
+    </p>
+    <p>
+      Everything is merged into one deduplicated list with source badges, real
+      application icons, live fuzzy search and category filters. Uninstalling is
+      safety-first: Almari always shows a dry-run preview first, warns about
+      additional packages that would be removed, requires typed confirmation
+      for protected system components, and verifies afterwards that the
+      application actually disappeared from its source.
+    </p>
+  </description>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.almari">
+    <name>Almari contributors</name>
+  </developer>
+  <url type="homepage">https://github.com/Snehishere/Almari</url>
+  <url type="bugtracker">https://github.com/Snehishere/Almari/issues</url>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length side="shortest">600</display_length>
+  </requires>
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <provides>
+    <binary>almari</binary>
+    <binary>almari-tui</binary>
+    <binary>almari-gui</binary>
+  </provides>
+  <launchable type="desktop-id">almari.desktop</launchable>
+  <releases>
+    <release version="0.1.0" date="2026-12-28">
+      <description>
+        <p>First public release.</p>
+        <ul>
+          <li>16 providers: DNF, APT, Pacman, Zypper, APK, Nix, Flatpak, Snap, AppImage, Distrobox, Cargo, pipx, npm, Homebrew, local binaries and .desktop-only entries</li>
+          <li>GNOME (GTK 4 + libadwaita) graphical interface, terminal UI and CLI</li>
+          <li>Parallel scans with a shared cache, JSON/CSV export</li>
+          <li>Safety-first uninstall flow with dry-run previews, warnings and typed confirmation for protected components</li>
+          <li>One-line universal installer, `.deb`/`.rpm` packages, AUR `almari-bin` and Fedora COPR packaging</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
+  <custom>
+    <value key="Purism::form_factor">workstation</value>
+  </custom>
+</component>
