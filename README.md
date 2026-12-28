@@ -20,8 +20,6 @@ host (Ubuntu 24.04+, Debian 13+, Fedora 40+, current Arch/openSUSE).
 
 ### Native Packages
 
-- **Fedora / RHEL (COPR):** `sudo dnf copr enable snehishere/almari && sudo dnf install almari`
-- **Arch Linux (AUR):** `yay -S almari-bin` (or `paru -S almari-bin`)
 - **Debian / Ubuntu:** Download the `.deb` from [Releases](https://github.com/Snehishere/Almari/releases/latest) and run `sudo apt install ./almari_*_amd64.deb` (use `_arm64.deb` on ARM64)
 - **Manual RPM:** Download the `.rpm` from [Releases](https://github.com/Snehishere/Almari/releases/latest) and run `sudo dnf install ./almari-*.rpm`
 - **From source:** see [Building](#building) below or run `packaging/install-local.sh target/release`.
