@@ -406,9 +406,10 @@ tests or fixtures depends on the host's real usernames or installed apps.
   libadwaita 1.5), so tarballs require glibc 2.39+ and those GTK/libadwaita
   versions; the GUI's shortcut dialog is built from Adwaita 1.5 widgets so no
   newer libadwaita is needed.
-- **Packaging manifests** are templates: AUR checksums (`SKIP`) and the Homebrew
-  `sha256` must be filled from the published release assets, and offline builds
-  (Homebrew/Flatpak) need vendored Cargo crates where noted in
+- **Packaging manifests**: the `v0.1.0` AUR checksums and Homebrew source
+  archive `sha256` are pinned to the published release assets/tag. Refresh them
+  when releasing a new version. Offline builds (Homebrew/Flatpak) still need
+  vendored Cargo crates where noted in
   [`packaging/README.md`](packaging/README.md). The Fedora COPR spec builds with
   `cargo build --locked`, so the COPR build environment needs access to the
   crates in `Cargo.lock` (or a vendor tarball).

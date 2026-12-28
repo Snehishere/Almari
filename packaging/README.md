@@ -46,9 +46,9 @@ Release tarballs contain the three binaries, `almari.desktop`, `almari.svg`,
 workflow installs a pinned nFPM release binary and uses `nfpm.yaml` to package
 the staged binaries.
 
-After publishing v0.1.0, replace the `SKIP` checksums in `aur/PKGBUILD` and the
-placeholder `sha256` in `homebrew/almari.rb` with the real values from the
-release assets.
+The `v0.1.0` checksums are pinned in `aur/PKGBUILD` (both release tarballs) and
+`homebrew/almari.rb` (the tag source archive). When releasing a new version,
+update those checksums from the new release assets and archive.
 
 ## Arch Linux AUR — `aur/PKGBUILD`
 
@@ -138,7 +138,8 @@ host access is required. Until then, the one-line `install.sh`, COPR, AUR,
 
 A source-build formula template:
 
-- Fill in the `sha256` of the `v0.1.0` release tarball.
+- The `sha256` pins the `v0.1.0` tag source archive; update it whenever the
+  URL/version changes.
 - Homebrew builds are offline; vendor the Cargo crates (or add generated
   resource blocks) before submitting to a tap.
 - Installs the binaries, `almari.desktop`, AppStream metadata and `almari.svg`.
