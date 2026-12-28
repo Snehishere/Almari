@@ -5,6 +5,7 @@
 ## Showcase
 
 Check out the demo below:
+
 https://github.com/user-attachments/assets/7a2c0bd7-df7c-4a24-b2c8-e34ca8007b28
 
 ## Install Almari
