@@ -29,6 +29,8 @@ use thiserror::Error;
 pub enum ProviderError {
     #[error("{provider}: {message}")]
     Command { provider: String, message: String },
+    #[error("{provider}: program `{program}` was not found")]
+    NotFound { provider: String, program: String },
     #[error("{provider}: command timed out after {seconds}s")]
     Timeout { provider: String, seconds: u64 },
     #[error("{provider}: invalid output: {message}")]
@@ -49,6 +51,10 @@ impl ProviderError {
 
     pub fn from_exec(provider: &str, error: ExecError) -> Self {
         match error {
+            ExecError::NotFound { program } => ProviderError::NotFound {
+                provider: provider.to_string(),
+                program,
+            },
             ExecError::Timeout { seconds, .. } => ProviderError::Timeout {
                 provider: provider.to_string(),
                 seconds,
@@ -58,6 +64,11 @@ impl ProviderError {
                 message: other.to_string(),
             },
         }
+    }
+
+    /// True when the provider's underlying program is missing from the host.
+    pub fn is_missing_program(&self) -> bool {
+        matches!(self, ProviderError::NotFound { .. })
     }
 
     pub fn parse(provider: &str, message: impl Into<String>) -> Self {

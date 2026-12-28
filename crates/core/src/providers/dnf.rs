@@ -2,7 +2,7 @@
 //! fallback for immutable Fedora Silverblue / Bazzite / SteamOS systems.
 
 use super::{strip_ansi, AppSource, ProviderError};
-use crate::exec::{argv, find_in_path, CommandRunner, SystemRunner};
+use crate::exec::{argv, CommandRunner, ExecError, SystemRunner};
 use crate::model::{AppType, InstalledApp, SourceKind};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -33,22 +33,19 @@ impl AppSource for DnfProvider {
     }
 
     fn is_available(&self) -> bool {
-        find_in_path("dnf").is_some()
-            || find_in_path("dnf5").is_some()
-            || find_in_path("rpm-ostree").is_some()
+        crate::exec::command_exists("dnf")
+            || crate::exec::command_exists("dnf5")
+            || crate::exec::command_exists("rpm-ostree")
     }
 
     fn scan(&self) -> Result<Vec<InstalledApp>, ProviderError> {
-        let dnf_program = if find_in_path("dnf").is_some() {
-            Some("dnf")
-        } else if find_in_path("dnf5").is_some() {
-            Some("dnf5")
-        } else {
-            None
-        };
-
+        // Probe through the injected runner instead of the host PATH so
+        // callers using a custom runner (verification, tests) are not
+        // short-circuited by what happens to be installed on this machine.
         let mut dnf_error: Option<ProviderError> = None;
-        if let Some(program) = dnf_program {
+        let mut missing_error: Option<ProviderError> = None;
+
+        for program in ["dnf", "dnf5"] {
             let command = argv(
                 program,
                 &[
@@ -68,16 +65,35 @@ impl AppSource for DnfProvider {
                         return Ok(apps);
                     }
                     dnf_error = Some(ProviderError::command("dnf", &output));
+                    break;
                 }
-                Err(err) => dnf_error = Some(ProviderError::from_exec("dnf", err)),
+                Err(err @ ExecError::NotFound { .. }) => {
+                    missing_error = Some(ProviderError::from_exec(program, err));
+                }
+                Err(err) => {
+                    dnf_error = Some(ProviderError::from_exec("dnf", err));
+                    break;
+                }
             }
         }
 
-        if find_in_path("rpm-ostree").is_some() {
-            return scan_rpm_ostree(self.runner.as_ref());
+        // rpm-ostree layer fallback (immutable Fedora Silverblue / Bazzite /
+        // SteamOS). A missing rpm-ostree is not an error if dnf already gave a
+        // more specific failure.
+        match scan_rpm_ostree(self.runner.as_ref()) {
+            Ok(apps) => return Ok(apps),
+            Err(err) if err.is_missing_program() => {
+                if missing_error.is_none() {
+                    missing_error = Some(err);
+                }
+            }
+            Err(err) => return Err(err),
         }
 
-        Err(dnf_error.unwrap_or_else(|| {
+        if let Some(err) = dnf_error {
+            return Err(err);
+        }
+        Err(missing_error.unwrap_or_else(|| {
             ProviderError::unavailable("dnf", "neither dnf, dnf5 nor rpm-ostree was found")
         }))
     }
@@ -192,18 +208,16 @@ fn scan_rpm_ostree(runner: &dyn CommandRunner) -> Result<Vec<InstalledApp>, Prov
 
     // Enrich versions/summaries with one batched rpm query.
     let mut metadata: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
-    if find_in_path("rpm").is_some() {
-        let mut command = vec![
-            "rpm".to_string(),
-            "-q".to_string(),
-            "--qf".to_string(),
-            "%{name}\\t%{version}\\t%{summary}\\n".to_string(),
-        ];
-        command.extend(names.iter().cloned());
-        if let Ok(output) = runner.run(&command, crate::exec::DEFAULT_TIMEOUT) {
-            for (name, version, summary) in parse_rpm_tsv(&output.stdout) {
-                metadata.insert(name, (version, summary));
-            }
+    let mut command = vec![
+        "rpm".to_string(),
+        "-q".to_string(),
+        "--qf".to_string(),
+        "%{name}\\t%{version}\\t%{summary}\\n".to_string(),
+    ];
+    command.extend(names.iter().cloned());
+    if let Ok(output) = runner.run(&command, crate::exec::DEFAULT_TIMEOUT) {
+        for (name, version, summary) in parse_rpm_tsv(&output.stdout) {
+            metadata.insert(name, (version, summary));
         }
     }
 

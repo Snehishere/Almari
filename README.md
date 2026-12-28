@@ -64,7 +64,7 @@ frontends over the same core engine:
   typed-name confirmation, `pkexec` only for the single system uninstall command
   (argv vectors only — never a shell), source-specific caveat warnings, and
   post-removal verification that re-queries only the owning provider.
-- **Fixture-tested parsers**: 107 core unit tests and 3 CLI tests run against
+- **Fixture-tested parsers**: 108 core unit tests and 3 CLI tests run against
   synthetic fixtures covering every provider output format — no real host data in
   tests.
 
@@ -366,7 +366,7 @@ A native GNOME (Adwaita) application; dark and light styles follow the system th
 cargo test --workspace
 ```
 
-- `crates/core`: 107 tests, covering every provider parser against 21 synthetic
+- `crates/core`: 108 tests, covering every provider parser against 21 synthetic
   fixtures in `crates/core/tests/fixtures/`, scope-aware Flatpak commands, provider
   fallbacks (zypper/pacman dry-run, Flatpak columns, Homebrew leaves, desktop
   overrides), the 4-stage dedupe pipeline with partial ownership data,

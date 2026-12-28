@@ -563,15 +563,6 @@ fn verify_removed(
             )),
         );
     };
-    if !entry.provider.is_available() {
-        return (
-            None,
-            Some(format!(
-                "{} is not available for verification; removal was not verified",
-                entry.provider.name()
-            )),
-        );
-    }
     match entry.provider.scan() {
         Ok(remaining) => {
             // Match on the stable UID only: the same package or Flatpak app
@@ -599,6 +590,13 @@ fn verify_removed(
                 )
             }
         }
+        Err(err) if err.is_missing_program() => (
+            None,
+            Some(format!(
+                "{} is not available for verification; removal was not verified",
+                entry.provider.name()
+            )),
+        ),
         Err(err) => (
             None,
             Some(format!(
@@ -830,6 +828,27 @@ Transaction Summary:
         assert!(!result.success);
         assert!(result.cancelled);
         assert_eq!(result.verified_removed, None);
+    }
+
+    #[test]
+    fn verification_reports_missing_provider_program_as_unavailable() {
+        let (runner, calls) = MockRunner::new(|argv| {
+            let program = argv.first().cloned().unwrap_or_default();
+            Err(ExecError::NotFound { program })
+        });
+        let app = InstalledApp::new(SourceKind::Dnf, "bash", "Bash");
+        let (verified, note) = verify_removed(&app, runner);
+        assert_eq!(verified, None);
+        assert_eq!(
+            note.as_deref(),
+            Some("DNF / RPM is not available for verification; removal was not verified")
+        );
+        let recorded = calls.lock().unwrap().clone();
+        let programs: Vec<&str> = recorded
+            .iter()
+            .filter_map(|argv| argv.first().map(String::as_str))
+            .collect();
+        assert_eq!(programs, ["dnf", "dnf5", "rpm-ostree"]);
     }
 
     #[test]
