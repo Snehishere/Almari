@@ -71,7 +71,16 @@ Works on every Linux distribution — GUI, TUI, and CLI, with no `sudo` required
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Snehishere/Almari/main/install.sh | sh
 ```
+## Star History
 
+<a href="https://www.star-history.com/?repos=Snehishere%2FAlmari&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Snehishere/Almari&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Snehishere/Almari&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Snehishere/Almari&type=date&legend=top-left" />
+ </picture>
+</a>
+ 
 The installer detects `x86_64` or `aarch64`, downloads the matching latest release
 archive, and installs:
 
@@ -722,4 +731,3 @@ process.
 
 Almari is free and open source software, released under the [MIT License](LICENSE).
 
-[![Star History Chart](https://star-history.com)](https://star-history.com)
