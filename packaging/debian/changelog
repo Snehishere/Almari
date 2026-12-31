@@ -1,3 +1,20 @@
+almari (0.2.0-1) unstable; urgency=medium
+
+  * New upstream release.
+    - Per-provider update checking, single updates, grouped Update All,
+      pinning and safe opt-in auto-updates
+    - Almari self-updater with SHA-256 verification and system-package
+      upgrade commands
+    - Offline What's New notes, first-run Quick Guide and Preferences
+    - Enhanced uninstall previews with reverse dependencies and opt-in
+      leftover data cleanup via Trash
+    - Snapshots, diff, inventory export including reinstall scripts and
+      smart sorting/filtering
+    - Distrobox container awareness, orphaned .desktop and broken
+      ~/.local/bin symlink detection and cleanup
+
+ -- Snehishere <snehishere@users.noreply.github.com>  Thu, 31 Dec 2026 00:00:00 +0000
+
 almari (0.1.0-1) unstable; urgency=medium
 
   * Initial release.

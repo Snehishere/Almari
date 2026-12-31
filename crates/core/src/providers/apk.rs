@@ -5,9 +5,10 @@
 //! the file directly needs no subprocess; `apk info -v` is only used as an
 //! optional, tolerant version enrichment.
 
-use super::{run, AppSource, ProviderError};
+use super::{run, run_update_check, AppSource, ProviderError};
 use crate::exec::{argv, CommandRunner, SystemRunner};
-use crate::model::{AppType, InstalledApp, SourceKind};
+use crate::model::{AppType, InstalledApp, SourceKind, UpdateInfo};
+use crate::update::make_update_info;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -88,6 +89,86 @@ impl AppSource for ApkProvider {
             })
             .collect())
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        let command = argv("apk", &["version", "-l", "<"]);
+        match run_update_check(self.runner.as_ref(), "apk", &command) {
+            Ok(output) => {
+                if output.success || !output.stdout.trim().is_empty() {
+                    Ok(parse_apk_updates(&output.stdout))
+                } else {
+                    Err(ProviderError::command("apk", &output))
+                }
+            }
+            Err(err) if err.is_missing_program() => Ok(HashMap::new()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Split an installed APK token such as `gtk+3.0-3.24.43-r1` into its package
+/// name and full version (`3.24.43-r1`).
+fn split_apk_installed(token: &str) -> Option<(&str, &str)> {
+    let rev_pos = token.rfind("-r")?;
+    let rev = &token[rev_pos + 2..];
+    if rev.is_empty() || !rev.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let before = &token[..rev_pos];
+    let mut split_at = None;
+    for (index, ch) in before.char_indices() {
+        if ch == '-' {
+            let next = before[index + 1..].chars().next();
+            if next.map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                split_at = Some(index);
+            }
+        }
+    }
+    let index = split_at?;
+    let name = &before[..index];
+    let version = &token[index + 1..];
+    if name.is_empty() || version.is_empty() {
+        return None;
+    }
+    Some((name, version))
+}
+
+/// Parse `apk version -l '<'` rows:
+///
+/// ```text
+/// Installed:                                Available:
+/// busybox-1.36.1-r29                       < 1.36.1-r32
+/// ```
+pub fn parse_apk_updates(output: &str) -> HashMap<String, UpdateInfo> {
+    let mut updates = HashMap::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || !line.contains('<') {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some(lt_pos) = tokens.iter().position(|token| *token == "<") else {
+            continue;
+        };
+        if lt_pos == 0 || lt_pos + 1 >= tokens.len() {
+            continue;
+        }
+        let installed_token = tokens[lt_pos - 1];
+        let Some((name, current)) = split_apk_installed(installed_token) else {
+            continue;
+        };
+        let raw_available = tokens[lt_pos + 1];
+        let available = raw_available
+            .strip_prefix(&format!("{name}-"))
+            .unwrap_or(raw_available);
+        if available.is_empty() {
+            continue;
+        }
+        if let Some(info) = make_update_info(SourceKind::Apk, name, current, available, &[]) {
+            updates.insert(name.to_string(), info);
+        }
+    }
+    updates
 }
 
 fn fetch_apk_versions(runner: &dyn CommandRunner, names: &[String]) -> HashMap<String, String> {
@@ -247,6 +328,23 @@ mod tests {
         assert_eq!(versions.get("firefox").map(String::as_str), Some("132.0.2-r0"));
         assert_eq!(versions.get("gtk+3.0").map(String::as_str), Some("3.24.43-r1"));
         assert!(!versions.contains_key("htop"));
+    }
+
+    #[test]
+    fn parses_apk_version_update_rows() {
+        let fixture = include_str!("../../tests/fixtures/apk_updates.txt");
+        let updates = parse_apk_updates(fixture);
+        let busybox = updates.get("busybox").expect("busybox update");
+        assert_eq!(busybox.current_version, "1.36.1-r29");
+        assert_eq!(busybox.available_version, "1.36.1-r32");
+        assert_eq!(
+            busybox.update_cmd,
+            vec!["pkexec", "apk", "upgrade", "busybox"]
+        );
+        let gtk = updates.get("gtk+3.0").expect("gtk update");
+        assert_eq!(gtk.current_version, "3.24.43-r1");
+        assert_eq!(gtk.available_version, "3.24.43-r2");
+        assert_eq!(updates.len(), 2);
     }
 
     #[test]

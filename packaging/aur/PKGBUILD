@@ -1,6 +1,6 @@
 # Maintainer: Snehishere <snehishere@users.noreply.github.com>
 pkgname=almari-bin
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Universal Linux app inventory across GUI, CLI, Flatpak, Snap, Distrobox, and native packages"
 arch=('x86_64' 'aarch64')
@@ -17,8 +17,10 @@ optdepends=(
 )
 source_x86_64=("${url}/releases/download/v${pkgver}/almari-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("${url}/releases/download/v${pkgver}/almari-aarch64-unknown-linux-gnu.tar.gz")
-sha256sums_x86_64=('8bb4814204a38a56d8da76bf22e9417d40d5b6613deb470e4888b07b49e9a5cd')
-sha256sums_aarch64=('087360cc9c8f6c23854796362707441dc7d5dfe3faf0ce6ce4118b0879f09092')
+# Replace these with the digests from the v0.2.0 release SHA256SUMS asset
+# before submitting the updated PKGBUILD to the AUR.
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
 
 package() {
   install -Dm755 "${srcdir}/almari" "${pkgdir}/usr/bin/almari"

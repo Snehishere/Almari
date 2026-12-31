@@ -7,6 +7,101 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
+The updates, maintenance and onboarding release: Almari now knows which apps have
+updates available, can apply them safely per provider, keeps its own inventory
+history, and can update itself.
+
+### Added
+
+- **Update checking** for every provider that supports it: DNF (`dnf check-update`),
+  APT (`apt list --upgradable`), Pacman (`pacman -Qu`), Zypper (`zypper list-updates`),
+  APK (`apk version -l '<'`), Flatpak (`remote-ls --updates` per installation), Snap
+  (`snap refresh --list`), Cargo (`cargo install-update --list`), npm (`npm outdated --json`),
+  Homebrew (`brew outdated --json`), pipx (PyPI metadata) and Distrobox containers.
+  Checks are read-only with a strict 15 s timeout; apps carry an `UpdateInfo`
+  (current → available version, exact update argv, elevation flag).
+- **CLI**: `almari updates`, `almari update <uid>`, `almari update --all` (with
+  `--dry-run`/`--yes`), global `--updates`, `--pinned`, `--broken` and
+  `--sort name|size|date|source` filters, `almari pin` / `almari unpin`,
+  `almari snapshot save [--label]` / `almari snapshot list`, `almari diff [snapshot]`,
+  `almari export --format json|csv|markdown|script`, `almari changelog`,
+  `almari guide`, `almari self-update [--check]`, and `uninstall --purge-data`.
+- **TUI**: update badges with available versions, Updates / Pinned / Broken filter
+  chips, a dismissible What's New and self-update banner, `u` (update selected),
+  `U` (Update All), `p` (pin/unpin), `c` (copy command), `L` (launch), `o` (open data
+  folder), `s` (cycle sort), `D` (view diff), `S` (save snapshot), `W` (What's New),
+  `?` (Quick Guide), and an opt-in "also remove user data" toggle in the preview.
+- **GUI**: first-run Welcome/Quick Guide dialog, one-time What's New dialog, an
+  update banner for Almari itself, Check Updates / Update All header buttons, a sort
+  dropdown, Updates / Pinned / Orphaned-Broken sidebar categories, per-app update
+  banner with Update and Pin actions, quick actions (Launch, Open Data Folder, Copy
+  Command), a Preferences dialog, Save Snapshot and View Diff menu items, and an
+  uninstall dialog showing the full impact with an unchecked data-cleanup switch.
+- **Pinning** (`config.toml`): pinned UIDs are skipped by Update All and shown in a
+  dedicated view; pin/unpin works from the CLI, TUI and GUI.
+- **Safe auto-update modes** (opt-in): auto-check for app updates on an interval,
+  auto-apply for user-space ecosystems only, or including system packages, with
+  automatic pre-update snapshots.
+- **Almari self-updater**: detects the install method (rpm/dpkg/pacman package,
+  Homebrew, or a user-space `~/.local/bin` install), queries the GitHub latest
+  release with a 10 s timeout, verifies the downloaded archive against the release
+  `SHA256SUMS` before extraction, and atomically replaces user-space binaries or
+  prints the exact package-manager upgrade command for system installs.
+- **Embedded changelog and What's New**: release notes live in the binary
+  (`almari changelog`, the TUI `W` view and the GUI dialog) — no network needed.
+- **Quick Guide**: a 4-step onboarding tour (unified list, safe uninstalls, updates
+  & pinning, snapshots/diff/export) shown on first run and via `almari guide`.
+- **Snapshots & diff**: point-in-time inventory snapshots in the XDG data dir with
+  labels, `diff` showing added/removed/upgraded apps, and automatic snapshots before
+  auto-updates.
+- **Export**: JSON, CSV, grouped Markdown, or an executable POSIX `sh` reinstall
+  script (one line per app, shell-quoted, grouped by provider).
+- **Uninstall impact**: reverse dependencies and extra packages that would be
+  removed are parsed from dry-run output where available, plus leftover user
+  data/config path detection with opt-in cleanup that prefers the XDG Trash
+  (`trash-put`/`gio trash`) and warns before any permanent deletion.
+- **Orphan cleanup**: orphaned `.desktop` entries (missing `Exec` target) and broken
+  `~/.local/bin` symlinks are flagged (`--broken`, the Broken views) and cleaned up
+  via Trash.
+- **Distrobox awareness**: exported apps record their parent container, updates run
+  inside the container via `distrobox upgrade <name>`, and quick actions can open a
+  shell in the container.
+- **Richer metadata**: install dates (rpm/dpkg/pacman), installed sizes, parent
+  Distrobox container, data paths, update info and pinning on every `InstalledApp`
+  (JSON-compatible with `#[serde(default)]` for older readers).
+- **Persistent config and state**: `$XDG_CONFIG_HOME/almari/config.toml` (pins,
+  auto-update preferences) and `$XDG_STATE_HOME/almari/state.json` (seen versions,
+  tutorial, update-check timestamps).
+- **Live snapshot cache schema `v3`** with update metadata; cache files from older
+  versions are ignored gracefully.
+
+### Changed
+
+- Cache schema bumped from `v2` to `v3` to carry update metadata.
+- The TUI and GUI check for app updates automatically on an interval (default 6 h,
+  configurable in Preferences) and can auto-update user-space apps when enabled.
+
+### Security
+
+- Update and self-update commands are built and executed as `argv` vectors without a
+  shell; system package updates go through `pkexec` individually, exactly like
+  uninstalls.
+- Arch Linux batch updates always use `pacman -Syu` — Almari never performs partial
+  upgrades (`pacman -Sy <pkg>`), and single-package updates warn about partial
+  upgrade risk.
+- The self-updater verifies the SHA-256 checksum from the release `SHA256SUMS`
+  asset before extracting anything and only replaces user-space binaries; packaged
+  installs get the exact native upgrade command instead.
+- Leftover user data/config is only removed when explicitly requested, and is moved
+  to the XDG Trash when a trash tool is available.
+
+### Testing
+
+- 173 core unit tests, 10 provider-parser integration tests over 10 new synthetic
+  fixtures, 5 CLI tests and 5 TUI tests; the workspace builds with zero warnings.
+
 ## [0.1.0] - 2026-12-28
 
 First public release of Almari.
@@ -44,5 +139,6 @@ First public release of Almari.
 - Elevated execution is scoped to the single system uninstall command; protected
   components require typing the exact package ID before removal.
 
-[Unreleased]: https://github.com/Snehishere/Almari/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Snehishere/Almari/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Snehishere/Almari/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Snehishere/Almari/releases/tag/v0.1.0

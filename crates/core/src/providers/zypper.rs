@@ -5,9 +5,10 @@
 //! automatic dependencies. Only `i+` rows are user-facing applications; the
 //! `--type package` filter already excludes patterns and products.
 
-use super::{run, run_checked, AppSource, ProviderError};
+use super::{run, run_checked, run_update_check, AppSource, ProviderError};
 use crate::exec::{argv, find_in_path, CommandRunner, SystemRunner};
-use crate::model::{AppType, InstalledApp, SourceKind};
+use crate::model::{AppType, InstalledApp, SourceKind, UpdateInfo};
+use crate::update::make_update_info;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -118,6 +119,82 @@ impl AppSource for ZypperProvider {
             })
             .collect())
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        let command = argv("zypper", &["--non-interactive", "list-updates"]);
+        match run_update_check(self.runner.as_ref(), "zypper", &command) {
+            Ok(output) => {
+                if output.success || !output.stdout.trim().is_empty() {
+                    Ok(parse_zypper_list_updates(&output.stdout))
+                } else if output.stderr.trim().is_empty() {
+                    Ok(HashMap::new())
+                } else {
+                    Err(ProviderError::command("zypper", &output))
+                }
+            }
+            Err(err) if err.is_missing_program() => Ok(HashMap::new()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Parse `zypper --non-interactive list-updates` table rows.
+///
+/// ```text
+/// S | Repository | Name    | Current Version | Available Version | Arch
+/// --+------------+---------+-----------------+-------------------+-------
+/// v | repo-oss   | firefox | 128.0-1         | 129.0-1           | x86_64
+/// ```
+pub fn parse_zypper_list_updates(output: &str) -> HashMap<String, UpdateInfo> {
+    let mut updates = HashMap::new();
+    let mut name_idx = 2usize;
+    let mut current_idx = 3usize;
+    let mut available_idx = 4usize;
+    for raw_line in output.lines() {
+        let line = raw_line.trim_end();
+        if !line.contains('|') {
+            continue;
+        }
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        if cells.iter().any(|cell| cell.eq_ignore_ascii_case("Name"))
+            && cells
+                .iter()
+                .any(|cell| cell.eq_ignore_ascii_case("Current Version"))
+        {
+            for (idx, cell) in cells.iter().enumerate() {
+                if cell.eq_ignore_ascii_case("Name") {
+                    name_idx = idx;
+                } else if cell.eq_ignore_ascii_case("Current Version") {
+                    current_idx = idx;
+                } else if cell.eq_ignore_ascii_case("Available Version") {
+                    available_idx = idx;
+                }
+            }
+            continue;
+        }
+        if cells.len() <= available_idx.max(name_idx).max(current_idx) {
+            continue;
+        }
+        if cells.iter().all(|cell| cell.is_empty() || cell.starts_with('-')) {
+            continue;
+        }
+        let name = cells[name_idx];
+        if name.is_empty()
+            || name.eq_ignore_ascii_case("Name")
+            || name.contains(char::is_whitespace)
+        {
+            continue;
+        }
+        let current = cells[current_idx];
+        let available = cells[available_idx];
+        if available.is_empty() || available == current {
+            continue;
+        }
+        if let Some(info) = make_update_info(SourceKind::Zypper, name, current, available, &[]) {
+            updates.insert(name.to_string(), info);
+        }
+    }
+    updates
 }
 
 /// One user-installed package row from the zypper search table.
@@ -244,6 +321,21 @@ mod tests {
         assert_eq!(names, vec!["firefox", "htop", "nano"]);
         assert_eq!(rows[0].summary.as_deref(), Some("Mozilla Firefox Web Browser"));
         assert!(rows[1].summary.is_none());
+    }
+
+    #[test]
+    fn parses_list_updates_table() {
+        let fixture = include_str!("../../tests/fixtures/zypper_list_updates.txt");
+        let updates = parse_zypper_list_updates(fixture);
+        let firefox = updates.get("firefox").expect("firefox update");
+        assert_eq!(firefox.current_version, "128.0-1");
+        assert_eq!(firefox.available_version, "129.0-1");
+        assert_eq!(
+            firefox.update_cmd,
+            vec!["pkexec", "zypper", "--non-interactive", "update", "firefox"]
+        );
+        assert_eq!(updates.len(), 2);
+        assert!(updates.contains_key("curl"));
     }
 
     #[test]

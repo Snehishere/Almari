@@ -1,0 +1,4 @@
+Last metadata expiration check: 0:12:34 ago on Thu Dec 31 10:00:00 2026.
+bat.x86_64                              0.27.0-1.fc45          updates
+firefox.x86_64                          134.0-1.fc45           updates
+Obsoleting Packages

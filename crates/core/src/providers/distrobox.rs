@@ -15,10 +15,11 @@
 //! requires `/run/.containerenv`), so removing an exported app moves its
 //! `.desktop` file / wrapper to the user's trash instead.
 
-use super::{strip_ansi, AppSource, ProviderError};
+use super::{run_update_check, strip_ansi, AppSource, ProviderError};
 use crate::desktop::{self, DesktopEntry};
 use crate::exec::{argv, is_executable_file, CommandRunner, SystemRunner, DEFAULT_TIMEOUT};
-use crate::model::{AppType, InstalledApp, SourceKind};
+use crate::model::{AppType, InstalledApp, SourceKind, UpdateInfo};
+use crate::update::{distrobox_enter_argv, make_update_info};
 use crate::paths::{desktop_application_dirs, local_bin_dir, trash_argv};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -195,6 +196,7 @@ impl AppSource for DistroboxProvider {
                 .with_desktop_file(entry.path.clone())
                 .with_optional_icon(entry.icon.clone())
                 .with_origin(format!("distrobox: {container}"))
+                .with_distrobox_container(container.clone())
                 .with_uninstall(trash_argv(&[entry.path.to_string_lossy().into_owned()]));
             ensure_unique_uid(&mut app.uid, &mut seen);
             apps.push(app);
@@ -213,6 +215,135 @@ impl AppSource for DistroboxProvider {
         });
         Ok(apps)
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        // Distrobox has no host-level update database: inspect each container
+        // through `distrobox enter <box> -- <pkg-manager> <read-only check>`.
+        let list_command = argv("distrobox", &["list", "--no-color"]);
+        let output = match run_update_check(self.runner.as_ref(), "distrobox", &list_command) {
+            Ok(output) => output,
+            Err(err) if err.is_missing_program() => return Ok(HashMap::new()),
+            Err(err) => return Err(err),
+        };
+        if output.stdout.trim().is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut updates = HashMap::new();
+        for container in parse_distrobox_list(&output.stdout) {
+            let Some(manager) = container_package_manager(&container.image) else {
+                continue;
+            };
+            let Some(package_updates) =
+                check_container_updates(self.runner.as_ref(), &container.name, manager)
+            else {
+                continue;
+            };
+            if package_updates.is_empty() {
+                continue;
+            }
+            let available = format!("{} package update(s)", package_updates.len());
+            if let Some(info) =
+                make_update_info(SourceKind::Distrobox, &container.name, "", available, &[])
+            {
+                // Keyed by container name; `apply_update_map` matches exported
+                // desktop/wrapper records through `distrobox_container`.
+                updates.insert(container.name.clone(), info);
+            }
+        }
+        Ok(updates)
+    }
+}
+
+/// Package manager detected inside a Distrobox container image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerPackageManager {
+    Apt,
+    Dnf,
+    Pacman,
+    Apk,
+    Zypper,
+}
+
+/// Best-effort mapping from a container image reference to its package
+/// manager.
+pub fn container_package_manager(image: &str) -> Option<ContainerPackageManager> {
+    let lower = image.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if lower.contains("ubuntu")
+        || lower.contains("debian")
+        || lower.contains("kali")
+        || lower.contains("linuxmint")
+        || lower.contains("mint")
+        || lower.contains("pop!_os")
+        || lower.contains("elementary")
+    {
+        Some(ContainerPackageManager::Apt)
+    } else if lower.contains("fedora")
+        || lower.contains("rhel")
+        || lower.contains("centos")
+        || lower.contains("rocky")
+        || lower.contains("alma")
+        || lower.contains("oraclelinux")
+    {
+        Some(ContainerPackageManager::Dnf)
+    } else if lower.contains("archlinux")
+        || lower.contains("manjaro")
+        || lower.contains("endeavouros")
+        || lower.contains("cachyos")
+        || lower.contains("garuda")
+        || lower.contains("/arch:")
+        || lower.ends_with("/arch")
+    {
+        Some(ContainerPackageManager::Pacman)
+    } else if lower.contains("alpine") {
+        Some(ContainerPackageManager::Apk)
+    } else if lower.contains("opensuse")
+        || lower.contains("suse")
+        || lower.contains("sles")
+        || lower.contains("tumbleweed")
+    {
+        Some(ContainerPackageManager::Zypper)
+    } else {
+        None
+    }
+}
+
+fn check_container_updates(
+    runner: &dyn CommandRunner,
+    container: &str,
+    manager: ContainerPackageManager,
+) -> Option<HashMap<String, UpdateInfo>> {
+    let inner: Vec<String> = match manager {
+        ContainerPackageManager::Apt => {
+            vec!["apt".into(), "list".into(), "--upgradable".into()]
+        }
+        ContainerPackageManager::Dnf => {
+            vec!["dnf".into(), "check-update".into(), "--quiet".into()]
+        }
+        ContainerPackageManager::Pacman => vec!["pacman".into(), "-Qu".into()],
+        ContainerPackageManager::Apk => {
+            vec!["apk".into(), "version".into(), "-l".into(), "<".into()]
+        }
+        ContainerPackageManager::Zypper => {
+            vec!["zypper".into(), "--non-interactive".into(), "list-updates".into()]
+        }
+    };
+    let command = distrobox_enter_argv(container, &inner);
+    let output = run_update_check(runner, "distrobox", &command).ok()?;
+    if !output.success && output.stdout.trim().is_empty() {
+        return Some(HashMap::new());
+    }
+    Some(match manager {
+        ContainerPackageManager::Apt => super::apt::parse_apt_upgradable(&output.stdout),
+        ContainerPackageManager::Dnf => super::dnf::parse_dnf_check_update(&output.stdout),
+        ContainerPackageManager::Pacman => super::pacman::parse_pacman_updates(&output.stdout),
+        ContainerPackageManager::Apk => super::apk::parse_apk_updates(&output.stdout),
+        ContainerPackageManager::Zypper => {
+            super::zypper::parse_zypper_list_updates(&output.stdout)
+        }
+    })
 }
 
 impl DistroboxProvider {
@@ -377,6 +508,7 @@ pub fn scan_wrappers_in(dir: &Path) -> Vec<InstalledApp> {
             ))
             .with_exec_path(exec_path)
             .with_origin(format!("distrobox: {container}"))
+            .with_distrobox_container(container.clone())
             .with_uninstall(trash_argv(&[path.to_string_lossy().into_owned()]));
         // Wrapper UIDs live in their own `cli:` namespace so an exported
         // command whose filename equals a container name (for example a
@@ -534,6 +666,7 @@ mod tests {
         assert_eq!(exported.name, "Demo Viewer");
         assert_eq!(exported.app_type, AppType::Gui);
         assert_eq!(exported.origin_detail.as_deref(), Some("distrobox: ubuntu-dev"));
+        assert_eq!(exported.distrobox_container.as_deref(), Some("ubuntu-dev"));
         assert_eq!(exported.uninstall_cmd[0], "gio");
         assert_eq!(exported.uninstall_cmd[1], "trash");
 
@@ -543,6 +676,7 @@ mod tests {
             .expect("exported CLI wrapper");
         assert_eq!(wrapper.app_type, AppType::Cli);
         assert!(wrapper.origin_detail.as_deref().unwrap().contains("ubuntu-dev"));
+        assert_eq!(wrapper.distrobox_container.as_deref(), Some("ubuntu-dev"));
 
         // The second container from the fixture is present too.
         assert!(apps.iter().any(|a| a.id == "dev-arch" && a.app_type == AppType::Container));
@@ -635,4 +769,77 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn maps_images_to_package_managers() {
+        assert_eq!(
+            container_package_manager("docker.io/library/ubuntu:24.04"),
+            Some(ContainerPackageManager::Apt)
+        );
+        assert_eq!(
+            container_package_manager("registry.fedoraproject.org/fedora-toolbox:40"),
+            Some(ContainerPackageManager::Dnf)
+        );
+        assert_eq!(
+            container_package_manager("docker.io/library/archlinux:latest"),
+            Some(ContainerPackageManager::Pacman)
+        );
+        assert_eq!(
+            container_package_manager("docker.io/library/alpine:3.20"),
+            Some(ContainerPackageManager::Apk)
+        );
+        assert_eq!(
+            container_package_manager("registry.opensuse.org/opensuse/tumbleweed"),
+            Some(ContainerPackageManager::Zypper)
+        );
+        assert_eq!(container_package_manager("localhost/custom-image"), None);
+    }
+
+    #[test]
+    fn check_updates_runs_read_only_queries_inside_containers() {
+        use crate::exec::{CommandOutput, ExecError};
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        struct Mock {
+            calls: Arc<Mutex<Vec<Vec<String>>>>,
+        }
+        impl CommandRunner for Mock {
+            fn run(&self, argv: &[String], _timeout: Duration) -> Result<CommandOutput, ExecError> {
+                self.calls.lock().unwrap().push(argv.to_vec());
+                let stdout = if argv.get(1).map(String::as_str) == Some("list") {
+                    include_str!("../../tests/fixtures/distrobox_list.txt").to_string()
+                } else if argv.get(2).map(String::as_str) == Some("ubuntu-dev") {
+                    include_str!("../../tests/fixtures/apt_upgradable.txt").to_string()
+                } else if argv.get(2).map(String::as_str) == Some("dev-arch") {
+                    include_str!("../../tests/fixtures/pacman_updates.txt").to_string()
+                } else {
+                    String::new()
+                };
+                Ok(CommandOutput {
+                    program: argv.first().cloned().unwrap_or_default(),
+                    args: argv.iter().skip(1).cloned().collect(),
+                    exit_code: Some(0),
+                    success: true,
+                    stdout,
+                    stderr: String::new(),
+                })
+            }
+        }
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let provider = DistroboxProvider::with_runner(Arc::new(Mock { calls: calls.clone() }));
+        let updates = provider.check_updates().unwrap();
+        let ubuntu = updates.get("ubuntu-dev").expect("ubuntu container update");
+        assert_eq!(ubuntu.available_version, "2 package update(s)");
+        assert_eq!(ubuntu.update_cmd, vec!["distrobox", "upgrade", "ubuntu-dev"]);
+        let arch = updates.get("dev-arch").expect("arch container update");
+        assert_eq!(arch.update_cmd, vec!["distrobox", "upgrade", "dev-arch"]);
+        let recorded = calls.lock().unwrap().clone();
+        assert!(recorded
+            .iter()
+            .any(|argv| argv == &vec!["distrobox", "enter", "ubuntu-dev", "--", "apt", "list", "--upgradable"]));
+        assert!(recorded
+            .iter()
+            .any(|argv| argv == &vec!["distrobox", "enter", "dev-arch", "--", "pacman", "-Qu"]));
+    }
+
 }

@@ -20,7 +20,8 @@
 
 <p align="center">
   A native GNOME app, a terminal dashboard, and a CLI — one Rust engine that discovers,
-  deduplicates, and safely uninstalls software from <strong>16 package sources</strong>.
+  deduplicates, keeps up to date, and safely uninstalls software from
+  <strong>16 package sources</strong>.
 </p>
 
 ---
@@ -39,6 +40,7 @@
 - [How it works](#how-it-works)
   - [Discovery](#discovery)
   - [Deduplication](#deduplication)
+  - [Updates](#updates)
   - [Safety model](#safety-model)
 - [Building from source](#building-from-source)
   - [Requirements](#requirements)
@@ -85,15 +87,51 @@ After installation, open your app launcher and search for **Almari**, or run
 > Fedora 40+, current Arch and openSUSE). The CLI, TUI, and core engine have no GTK
 > dependency.
 
-### Native packages
+### Native packages — v0.2.0 downloads
 
-| Format | Installation |
-| --- | --- |
-| **Debian / Ubuntu** | Download the `.deb` from [Releases](https://github.com/Snehishere/Almari/releases/latest) and run `sudo apt install ./almari_*_amd64.deb` (use `_arm64.deb` on ARM64). |
-| **Fedora / RHEL** | Download the `.rpm` from [Releases](https://github.com/Snehishere/Almari/releases/latest) and run `sudo dnf install ./almari-*.rpm`. |
-| **Release archives** | Prebuilt `almari-x86_64-unknown-linux-gnu.tar.gz` and `almari-aarch64-unknown-linux-gnu.tar.gz` archives are attached to every release. |
-| **From source** | See [Building from source](#building-from-source), or run `packaging/install-local.sh target/release`. |
-| **Packaging recipes** | AUR `PKGBUILD`, Fedora COPR spec, Debian packaging tree, Flatpak manifest, and Homebrew formula live in [`packaging/`](packaging/README.md). |
+Prebuilt **v0.2.0** packages for every supported distribution and architecture are
+attached to the [v0.2.0 release](https://github.com/Snehishere/Almari/releases/tag/v0.2.0)
+(release notes: [`CHANGELOG.md`](CHANGELOG.md#020---2026-12-31)):
+
+| Distribution | Architecture | Download | Install |
+| --- | --- | --- | --- |
+| **Debian / Ubuntu / Mint / Pop!_OS** | x86_64 | [`almari_0.2.0_amd64.deb`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari_0.2.0_amd64.deb) | `sudo apt install ./almari_0.2.0_amd64.deb` |
+| **Debian / Ubuntu / Mint / Pop!_OS** | arm64 | [`almari_0.2.0_arm64.deb`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari_0.2.0_arm64.deb) | `sudo apt install ./almari_0.2.0_arm64.deb` |
+| **Fedora / RHEL / Rocky / AlmaLinux** | x86_64 | [`almari-0.2.0-1.x86_64.rpm`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari-0.2.0-1.x86_64.rpm) | `sudo dnf install ./almari-0.2.0-1.x86_64.rpm` |
+| **Fedora / RHEL / Rocky / AlmaLinux** | aarch64 | [`almari-0.2.0-1.aarch64.rpm`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari-0.2.0-1.aarch64.rpm) | `sudo dnf install ./almari-0.2.0-1.aarch64.rpm` |
+| **Generic Linux archive** (glibc 2.39+) | x86_64 | [`almari-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari-x86_64-unknown-linux-gnu.tar.gz) | `tar -xzf almari-x86_64-unknown-linux-gnu.tar.gz` then run `./almari-gui`, `./almari-tui` or `./almari` |
+| **Generic Linux archive** (glibc 2.39+) | aarch64 | [`almari-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari-aarch64-unknown-linux-gnu.tar.gz) | `tar -xzf almari-aarch64-unknown-linux-gnu.tar.gz` then run `./almari-gui`, `./almari-tui` or `./almari` |
+| **Checksums** | all | [`SHA256SUMS`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/SHA256SUMS) | `sha256sum -c SHA256SUMS` |
+
+The `.deb` and `.rpm` packages install `almari`, `almari-tui`, `almari-gui`, the
+desktop entry, icon and AppStream metadata system-wide. The generic archives
+contain the three binaries plus the desktop assets and `LICENSE` at the archive
+root; `install.sh` (above) downloads the archive for your architecture and
+installs everything under `$XDG_BIN_HOME` / `$XDG_DATA_HOME`. The GUI binary needs
+GTK 4.12+ and libadwaita 1.5+ on the host; the CLI, TUI and core engine have no
+GTK dependency. Binaries are built on Ubuntu 24.04, so they require glibc 2.39+.
+
+Distribution-specific options for v0.2.0:
+
+- **Arch Linux / Manjaro / EndeavourOS** — AUR `almari-bin` (`packaging/aur/PKGBUILD`
+  installs the v0.2.0 release archives), or use the generic archive above.
+- **Fedora / RHEL** — COPR repository: `sudo dnf copr enable snehishere/almari && sudo dnf install almari`,
+  or install the RPM above directly.
+- **openSUSE Tumbleweed / Leap, Alpine, NixOS and other distributions** — use the
+  generic archive (or `install.sh`) with GTK 4.12+/libadwaita 1.5+ installed, or
+  [build from source](#building-from-source).
+- **Homebrew on Linux** — formula template in `packaging/homebrew/almari.rb`
+  (source build; see [`packaging/README.md`](packaging/README.md)).
+- **Flatpak** — local manifest `packaging/flatpak/io.github.almari.Almari.yaml`
+  (host-access notes in [`packaging/README.md`](packaging/README.md)).
+- **From source** — see [Building from source](#building-from-source), or run
+  `packaging/install-local.sh target/release`.
+- **Packaging recipes** — AUR `PKGBUILD`, Fedora COPR spec, Debian packaging tree,
+  Flatpak manifest, and Homebrew formula live in [`packaging/`](packaging/README.md).
+
+Every release also publishes a `SHA256SUMS` asset covering the tarballs, `.deb` and
+`.rpm` files — the built-in self-updater (`almari self-update`) verifies downloads
+against it before replacing user-space binaries.
 
 ### Uninstall
 
@@ -111,9 +149,9 @@ frontends over the same core engine:
 
 | Binary | Interface | Description |
 | --- | --- | --- |
-| `almari-gui` | **GNOME app** (GTK 4 + libadwaita) | Native Adwaita window with real app icons, source badges, sidebar filters, live fuzzy search, detail inspector, dry-run uninstall dialog, typed confirmation for protected components, keyboard shortcuts, and JSON/CSV export. |
-| `almari-tui` | **Terminal dashboard** (`ratatui` + `crossterm`) | Keyboard-driven list + detail pane, fuzzy search, filter chips, dry-run preview modal, typed confirmation for protected apps, background scans. |
-| `almari` | **CLI** (`clap`) | Human-readable tables and `--json` output, filters, provider status, detailed `show`, and a safe `uninstall` flow with `--dry-run`. |
+| `almari-gui` | **GNOME app** (GTK 4 + libadwaita) | Native Adwaita window with real app icons, source badges, sidebar filters (incl. *Updates available*, *Pinned*, *Orphaned / Broken*), live fuzzy search, detail inspector with quick actions, update banners, dry-run uninstall dialog with typed confirmation for protected components, Check Updates / Update All, snapshots & diff, Preferences, a first-run Quick Guide and What's New dialogs, and JSON/CSV/Markdown/reinstall-script export. |
+| `almari-tui` | **Terminal dashboard** (`ratatui` + `crossterm`) | Keyboard-driven list + detail pane, fuzzy search, filter chips, update badges and a dismissible Almari-update banner, dry-run preview modal with an opt-in data-cleanup toggle, typed confirmation for protected apps, pinning, snapshots, diff, What's New and the Quick Guide, background scans. |
+| `almari` | **CLI** (`clap`) | Human-readable tables and `--json` output, filters (`--updates`, `--pinned`, `--broken`, `--sort`), provider status, detailed `show`, safe `uninstall` with `--dry-run` and `--purge-data`, `updates`, `update`, `pin`/`unpin`, `snapshot`, `diff`, `export`, `changelog`, `guide` and `self-update`. |
 
 ## Highlights
 
@@ -126,18 +164,31 @@ frontends over the same core engine:
   ownership lookup → normalized-name fallback → GUI/CLI/Other classification. Each
   application appears once, wearing all of its sources (e.g. `Flatpak + Desktop entry`).
 - **One canonical model**: `InstalledApp`, `AppType { Gui, Cli, Hybrid, Container }`,
-  `SourceKind` (16 variants), `UninstallPlan`, `UninstallResult`.
+  `SourceKind` (16 variants), `UninstallPlan`, `UninstallResult`, `UpdateInfo`.
+- **Update aware**: read-only update checks for 12 providers, per-app and grouped
+  *Update All* commands, pinning to skip apps, and opt-in background auto-updates.
+  Arch Linux batch updates always run a full `pacman -Syu` — never a partial upgrade.
+- **Self-updater**: detects how Almari was installed, verifies the SHA-256 checksum
+  from the release `SHA256SUMS` before extracting, atomically replaces user-space
+  binaries, and prints the exact package-manager command for packaged installs.
 - **Rich details**: versions, descriptions, install locations, icons, source
-  provenance, and optional installed sizes reported by Flatpak, shown in the CLI
-  `show` view, TUI inspector, and GUI list/detail pane.
-- **Safety-first uninstall**: dry-run simulation first, warnings when more than 3
-  additional packages would be removed, protected-component detection with
-  typed-name confirmation, `pkexec` only for the single system uninstall command
-  (argv vectors only — never a shell), source-specific caveat warnings, and
-  post-removal verification that re-queries only the owning provider.
-- **Fixture-tested parsers**: 108 core unit tests and 3 CLI tests run against
-  synthetic fixtures covering every provider output format — no real host data in
-  tests.
+  provenance, install dates, installed sizes, leftover data paths, update info and
+  pin state — shown in the CLI `show` view, TUI inspector, and GUI list/detail pane.
+- **Safety-first uninstall**: dry-run simulation first, reverse-dependency impact
+  preview, warnings when more than 3 additional packages would be removed,
+  protected-component detection with typed-name confirmation, `pkexec` only for the
+  single system uninstall command (argv vectors only — never a shell),
+  source-specific caveat warnings, opt-in leftover-data cleanup via the XDG Trash,
+  and post-removal verification that re-queries only the owning provider.
+- **Inventory history**: labeled point-in-time snapshots with diff
+  (+ added, − removed, ↑ upgraded) and export as JSON, CSV, Markdown, or an
+  executable reinstall shell script.
+- **Built-in onboarding**: a 4-step Quick Guide, embedded offline release notes
+  (`almari changelog`, What's New dialogs), and orphaned `.desktop`/broken
+  `~/.local/bin` symlink detection with Trash-based cleanup.
+- **Fixture-tested parsers**: 173 core unit tests, 10 provider-parser integration
+  tests and 10 CLI/TUI tests run against synthetic fixtures covering every provider
+  output format — no real host data in tests.
 
 ## Repository layout
 
@@ -152,18 +203,27 @@ almari/
 │   ├── ISSUE_TEMPLATE/         # bug report and feature request forms
 │   └── PULL_REQUEST_TEMPLATE.md
 ├── crates/
-│   ├── core/                   # discovery, dedupe, safety and uninstall engine
+│   ├── core/                   # discovery, dedupe, updates, safety and uninstall engine
 │   │   ├── src/
 │   │   │   ├── lib.rs          # public API: scan_all(), scan_with_cache(), ScanReport
 │   │   │   ├── model.rs        # InstalledApp, AppType, SourceKind, UninstallPlan/Result
 │   │   │   ├── exec.rs         # CommandRunner trait, SystemRunner, strict timeouts
 │   │   │   ├── desktop.rs      # XDG .desktop parser + icon resolver
 │   │   │   ├── dedupe.rs       # 4-stage merge pipeline
-│   │   │   ├── filter.rs       # shared filter/search/fuzzy logic for all frontends
-│   │   │   ├── cache.rs        # optional snapshot cache in XDG_CACHE_HOME
-│   │   │   ├── uninstall.rs    # plan builder, protected check, execution + verification
+│   │   │   ├── filter.rs       # shared filter/search/fuzzy/sort logic for all frontends
+│   │   │   ├── cache.rs        # optional snapshot cache in XDG_CACHE_HOME (schema v3)
+│   │   │   ├── update.rs       # update specs, read-only checks, Update All planning
+│   │   │   ├── self_update.rs  # Almari self-updater with SHA-256 verification
+│   │   │   ├── uninstall.rs    # plan builder, impact, protected check, execution + verification
+│   │   │   ├── data_paths.rs   # leftover user data/config path detection
+│   │   │   ├── snapshot.rs     # inventory snapshots + diff engine
+│   │   │   ├── export.rs       # JSON / CSV / Markdown / reinstall script export
+│   │   │   ├── config.rs       # pins + auto-update prefs in XDG config
+│   │   │   ├── state.rs        # seen versions, tutorial, update-check timestamps
+│   │   │   ├── changelog.rs    # embedded release notes for What's New
+│   │   │   ├── guide.rs        # built-in 4-step Quick Guide
 │   │   │   └── providers/      # one module per ecosystem + registry
-│   │   └── tests/fixtures/     # 21 synthetic parser fixtures
+│   │   └── tests/              # provider update-parser tests + 31 synthetic fixtures
 │   ├── cli/src/main.rs         # `almari`
 │   ├── tui/src/main.rs         # `almari-tui`
 │   └── gui/
@@ -262,6 +322,48 @@ Provider-specific discovery notes:
    user-facing executable are flagged `is_other` and hidden from the default views
    (shown only with `--all` in the CLI or the *Other / System* chip in the TUI/GUI).
 
+### Updates
+
+Update checks are read-only queries of each provider's "what is upgradable?" view
+with a strict 15 s timeout — nothing is ever installed by a check. Providers without
+an upgradable view (Nix, AppImage, `~/.local/bin`, desktop entries) are skipped.
+
+| Source | Update check | Update command (per app) |
+| --- | --- | --- |
+| DNF | `dnf check-update -q` | `pkexec dnf upgrade -y <id>` |
+| APT | `apt list --upgradable` | `pkexec apt-get install --only-upgrade -y <id>` |
+| Pacman | `pacman -Qu` | `pkexec pacman -S --needed --noconfirm <id>` (single, with a partial-upgrade warning) |
+| Zypper | `zypper --non-interactive list-updates` | `pkexec zypper --non-interactive update <id>` |
+| APK | `apk version -l '<'` | `pkexec apk upgrade <id>` |
+| Flatpak | `flatpak remote-ls --updates` per installation | `flatpak update -y [--system\|--user\|--installation=<name>] <id>` |
+| Snap | `snap refresh --list` | `pkexec snap refresh <id>` |
+| Cargo | `cargo install-update --list` | `cargo install <name>` |
+| pipx | `pipx list --json` + PyPI metadata | `pipx upgrade <venv>` |
+| npm | `npm outdated --json` (global) | `npm update -g <name>` |
+| Homebrew | `brew outdated --json` | `brew upgrade <name>` |
+| Distrobox | per-container package check | `distrobox upgrade <container>` |
+
+**Update All** groups apps by provider into one command per group (e.g. a single
+`pkexec dnf upgrade -y …` for all native Fedora apps) and skips pinned UIDs. On
+Arch Linux the group command is always a full `pacman -Syu` — Almari never runs
+partial upgrades (`pacman -Sy <pkg>`) — and single-package pacman updates carry an
+explicit partial-upgrade warning.
+
+Pinning and automatic behaviour live in `$XDG_CONFIG_HOME/almari/config.toml`:
+`pinned_uids` plus `auto_check_updates` (default on, every 6 h),
+`auto_update_userspace` / `auto_update_system` (default off) and
+`auto_check_self_update` / `auto_self_update` for Almari itself. Automatic updates
+save a snapshot first. Launch-tracking state (seen versions, tutorial, last check
+timestamps) lives in `$XDG_STATE_HOME/almari/state.json`.
+
+**Self-update** (`almari self-update`, the GUI banner and Preferences) detects how
+Almari was installed — `rpm -qf` / `dpkg -S` / `pacman -Qo` ownership, a Homebrew
+prefix, or a user-space `~/.local/bin` install — then either prints the exact
+package-manager upgrade command (packaged installs are never overwritten) or
+downloads the latest GitHub release archive after verifying its SHA-256 checksum
+against the release `SHA256SUMS` asset, and atomically replaces the user-space
+binaries and refreshes the desktop entry/icon caches.
+
 ### Safety model
 
 Every uninstall goes through the same pipeline in all three frontends:
@@ -285,11 +387,18 @@ Every uninstall goes through the same pipeline in all three frontends:
 4. **Execution** — executes the prepared `argv` vector directly; no shell is
    involved. The command is escalated through `pkexec` only when the source
    requires it (native package managers and Snap), and only for that single command.
+   The same rules govern update and self-update commands.
 5. **Verification** — after a successful exit, Almari re-queries only the owning
    provider to confirm the application disappeared, and reports the result.
 
 **Almari never uninstalls anything without an explicit confirmation.** Dry-run previews
 (`--dry-run`, the TUI/GUI preview dialogs) never modify the system.
+
+**Data cleanup is always opt-in.** Uninstalls list the leftover user data/config
+paths they would remove, but only delete them when you explicitly tick
+"Also remove user data/config" (TUI `Tab` toggle, GUI switch, CLI `--purge-data`) —
+and even then files are moved to the XDG Trash (`trash-put`/`gio trash`) whenever a
+trash tool is available, with a clear warning when a permanent `rm` fallback is used.
 
 ## Building from source
 
@@ -361,12 +470,35 @@ almari --source flatpak,snap # filter by source or group (native, universal, dev
 almari --search "video player"
 almari --all                 # include hidden system/meta packages
 almari --cache 300           # reuse an inventory snapshot up to 5 minutes old
+almari --updates             # only apps with an available update
+almari --pinned              # only apps pinned in the Almari config
+almari --broken              # only orphaned .desktop entries / broken local symlinks
+almari --sort size           # sort by name, size, date or source
 
 almari sources               # provider availability, counts, timing, errors
 almari show dnf:bash         # every known field for one application
 almari uninstall flatpak:com.rafaelmardojai.Blanket --dry-run
 almari uninstall dnf:some-tool            # preview, then y/N confirmation
 almari uninstall dnf:bash --confirm-name bash
+almari uninstall dnf:some-tool --purge-data   # also move leftover data to Trash
+
+almari updates               # check every provider, print a summary table
+almari update dnf:some-tool  # update one application (preview + confirmation)
+almari update --all          # update every unpinned app, grouped by provider
+almari update --all --dry-run    # print the grouped commands without running them
+almari pin dnf:some-tool     # pin: Update All will skip it
+almari unpin dnf:some-tool
+
+almari snapshot save --label baseline   # snapshot the current inventory
+almari snapshot list                    # saved snapshots, newest first
+almari diff baseline         # diff a snapshot (default: latest) against now
+almari export --format markdown         # json | csv | markdown | script
+almari export --format script --output reinstall.sh
+
+almari changelog             # embedded What's New release notes (offline)
+almari guide                 # the built-in quick-start guide
+almari self-update --check   # check GitHub for a newer Almari release
+almari self-update           # verify + apply (user-space) or print the upgrade command
 ```
 
 Notes:
@@ -379,8 +511,13 @@ Notes:
 - `uninstall` always prints the dry-run preview first. `--yes` skips the yes/no
   prompt only for non-protected apps; protected components still need
   `--confirm-name` (or interactive typing).
-- `--source` and `--type` accept multiple values and apply to `list`, `sources`,
-  `show` and `uninstall`.
+- `update <uid>` and `update --all` print the exact commands first; `--yes` skips
+  the confirmation, `--dry-run` prints commands only. Pinned apps are always
+  skipped by `--all`.
+- `--source`, `--type`, `--updates`, `--pinned`, `--broken` and `--sort` apply to
+  `list`, `updates`, `update`, `snapshot save`, `diff` and `export`.
+- `diff` matches snapshots by filename, label or substring and shows
+  **+ added**, **− removed** and **↑ upgraded** applications.
 
 ### TUI
 
@@ -389,50 +526,87 @@ Notes:
 | `↑`/`k`, `↓`/`j` | Move selection |
 | `PgUp`/`PgDn`, `Home`/`End` (`g`/`G`) | Jump |
 | `Tab` / `→`/`l`, `Shift-Tab` / `←`/`h` | Next / previous filter chip |
-| `1`–`9` | Jump directly to a filter chip (All, GUI, CLI, Hybrid, Flatpak, Native, Dev tools, Distrobox, Other) |
+| `1`–`9`, `e`, `P`, `b` | Jump to a chip (All, GUI, CLI, Hybrid, Flatpak, Native, Dev tools, Distrobox, Other / System, **U**pdates, **P**inned, **B**roken) |
 | `/` | Edit live fuzzy search (`Enter`/`Esc` leave editing, `Ctrl+U` clear while editing) |
-| `Esc` | Clear the active search |
-| `u` or `Delete` | Build dry-run preview and open the confirmation modal |
+| `Esc` | Clear the active search or dismiss the banner/dialog |
+| `s` | Cycle sort order (name → size → install date → source) |
+| `u` | Update the selected application (confirm modal with the exact command) |
+| `U` | Update All (skips pinned apps, grouped by provider) |
+| `R` | Re-check updates in the background |
+| `p` | Pin / unpin the selected application |
+| `c` | Copy the update/uninstall command to the clipboard |
+| `L` | Launch the selected GUI application |
+| `o` | Open the selected app's data/config folder |
+| `D` | Diff the latest snapshot against the current inventory |
+| `S` | Save a snapshot of the current inventory |
+| `W` | What's New release notes |
+| `?` | Quick Guide (first run) / shortcut help (`F1`) |
+| `x` or `Delete` | Build dry-run uninstall preview and open the confirmation modal |
 | `r` or `F5` | Rescan all providers |
-| `?` or `F1` | Help & shortcuts |
 | `q`, `Ctrl+C` | Quit |
 | In preview: `Enter` | Confirm and run (protected apps require typing the package ID first) |
+| In preview: `Tab` | Toggle "Also remove user data/config" (off by default; moved to Trash) |
 | In preview: `Esc` | Cancel — nothing changes |
 
-The TUI restores the terminal around the uninstall command so `pkexec` password
+The TUI opens with the built-in Quick Guide on first run, shows a dismissible
+What's New / Almari-update banner at the top, displays update badges
+(`3.2.1 → 3.3.0`) next to app names, and auto-checks for updates on an interval.
+It restores the terminal around uninstall/update commands so `pkexec` password
 prompts work normally.
 
 ### GUI
 
 A native GNOME (Adwaita) application; dark and light styles follow the system theme.
 
-- **Header bar**: sidebar toggle, window title or search entry, refresh button,
-  search toggle, main menu (Rescan, Export as JSON…, Export as CSV…, Keyboard
-  Shortcuts, About Almari, Quit).
-- **Sidebar**: category filters (All applications, GUI applications, Command-line
-  tools, Hybrid, Containers, Other / System) with live counts, then every source
-  with records (DNF, Local bin, Desktop entry, Flatpak, …), plus a footer with
-  provider count, scan duration, record count and scan time.
+- **First run & upgrades**: a 4-card Welcome / Quick Guide `AdwDialog` on first
+  launch, a one-time "What's New in Almari v0.2.0" dialog after upgrading, and a
+  dismissible top banner when a newer Almari release is available (with
+  *Update Almari* for user-space installs or *View Command* otherwise).
+- **Header bar**: sidebar toggle, window title or search entry, **Check Updates**
+  and **Update All** buttons, a **Sort** dropdown (name, size, install date,
+  source), refresh button, search toggle, and a main menu with Rescan,
+  Save Snapshot, View Diff, Export as JSON…, Export as CSV…, Export Reinstall
+  Script…, Preferences, What's New, Quick Guide, Keyboard Shortcuts, About Almari
+  and Quit.
+- **Sidebar**: category filters with live counts — All applications, **Updates
+  available**, **Pinned**, **Orphaned / Broken**, GUI applications, Command-line
+  tools, Hybrid, Containers, Other / System — then every source with records
+  (DNF, Local bin, Desktop entry, Flatpak, …), plus a footer with provider count,
+  scan duration, record count and scan time.
 - **Application list**: real XDG/Flatpak icons (with category fallbacks and initials),
-  name, source badges, type, version and installed size when reported. Single click
-  inspects, double-click or `Enter` opens the uninstall preview. Live fuzzy search
-  scores matches across names, IDs, descriptions, versions and origins.
-- **Detail pane**: identity, badges (including *Protected* when applicable),
-  description, every field (package ID, version, installed size, type, origin,
-  executable, desktop file, icon, sources, UID), and the planned uninstall command
-  (plus dry-run command when the provider supports one) with a copy button.
+  name, source badges, type, version, installed size and an **update badge**
+  (`3.2.1 → 3.3.0`) when an update is available. Single click inspects,
+  double-click or `Enter` opens the uninstall preview. Live fuzzy search scores
+  matches across names, IDs, descriptions, versions and origins.
+- **Detail pane**: identity, badges (including *Protected* and *Pinned*), an
+  **Update available** banner with *Update* and *Pin* buttons, description, every
+  field (package ID, version, install date, installed size, type, origin,
+  executable, desktop file, icon, sources, UID, parent Distrobox container,
+  leftover data paths), quick actions (**Launch**, **Open Data Folder**,
+  **Copy Command**), and the planned uninstall command (plus dry-run command when
+  the provider supports one) with a copy button.
 - **Uninstall dialog**: dry-run preview with status and output, warnings and
-  protected-component card, the packages that would be removed (with the target
-  marked), the exact planned command, and Cancel / Uninstall buttons. Protected
-  components require typing the package ID before the destructive button enables.
-- **Export**: writes the current filtered view as JSON or CSV via the native file
-  dialog.
-- **Toasts**: scan completion, export status, uninstall result.
+  protected-component card, the packages that would be removed including reverse
+  dependencies (with the target marked), the exact planned command, an
+  **"Also remove user data/config"** switch (off by default; enabled paths are
+  moved to Trash), and Cancel / Uninstall buttons. Protected components require
+  typing the package ID before the destructive button enables.
+- **Preferences** (Ctrl+comma or the menu): auto-check for updates and the check
+  interval, opt-in auto-update of user-space apps and system packages, Almari
+  self-update checks and application, and automatic pre-update snapshots.
+- **Export**: writes the current filtered view as JSON, CSV, Markdown or a
+  reinstall shell script via the native file dialog.
+- **Toasts**: scan completion, update results, export status, uninstall result.
 
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+F` | Focus search |
 | `F5` / `Ctrl+R` | Rescan |
+| `Ctrl+U` | Check for updates |
+| `Ctrl+Shift+U` | Update All |
+| `Ctrl+S` | Save snapshot |
+| `Ctrl+D` | View snapshot diff |
+| `Ctrl+comma` | Preferences |
 | `F9` | Toggle sidebar |
 | `Ctrl+Delete` | Uninstall preview for the selected app |
 | `Ctrl+E` | Export visible apps as JSON |
@@ -447,18 +621,31 @@ A native GNOME (Adwaita) application; dark and light styles follow the system th
 cargo test --workspace
 ```
 
-- `crates/core`: 108 tests, covering every provider parser against 21 synthetic
-  fixtures in `crates/core/tests/fixtures/`, scope-aware Flatpak commands, provider
-  fallbacks (zypper/pacman dry-run, Flatpak columns, Homebrew leaves, desktop
-  overrides), the 4-stage dedupe pipeline with partial ownership data,
-  protected-package detection, dry-run planning and source warnings with mock
-  command runners, filters/fuzzy search, and cache snapshots with provider reports.
-- `crates/cli`: argument parsing and filter-builder tests.
+- `crates/core` — 173 unit tests plus 10 integration tests in
+  `crates/core/tests/update_parsers.rs`: every provider parser against 31 synthetic
+  fixtures in `crates/core/tests/fixtures/`, per-provider update-check parsers
+  (dnf, apt, pacman, zypper, apk, flatpak, snap, cargo install-update, npm, Homebrew),
+  scope-aware Flatpak commands, provider fallbacks (zypper/pacman dry-run, Flatpak
+  columns, Homebrew leaves, desktop overrides), the 4-stage dedupe pipeline with
+  partial ownership data, protected-package detection, dry-run planning, uninstall
+  impact/reverse dependencies and source warnings with mock command runners,
+  opt-in leftover-data cleanup, filters/fuzzy search/sorting, config and state
+  persistence, snapshots and diff, exports (JSON/CSV/Markdown/reinstall script),
+  self-update version comparison/SHA-256 verification/install-method detection,
+  broken `.desktop`/symlink detection, and cache snapshots with provider reports.
+- `crates/cli`: 5 tests covering argument parsing (global flags, uninstall options,
+  v0.2.0 subcommands and flags), filter building and sort validation.
+- `crates/tui`: 5 tests covering the Updates/Pinned/Broken chip filters, sort
+  cycling, v0.2.0 detail metadata/update rendering, update-plan lines with the Arch
+  partial-upgrade warning, and data-path selection.
+- `crates/gui`: `cargo check`/`cargo build` with no unit tests (UI logic lives in
+  the core library).
 
 The live scan has been verified on Fedora 45 (dnf5, Flatpak, Distrobox, local
-binaries, desktop entries); all other providers are implemented from their
-documented command output and covered by fixture tests. Nothing in the committed
-tests or fixtures depends on the host's real usernames or installed apps.
+binaries, desktop entries, update checks via dnf and Flatpak); all other providers
+are implemented from their documented command output and covered by fixture tests.
+Nothing in the committed tests or fixtures depends on the host's real usernames
+or installed apps.
 
 CI runs the same workspace build and test suite on every push and pull request; see
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
@@ -490,11 +677,26 @@ CI runs the same workspace build and test suite on every push and pull request; 
   libadwaita 1.5), so tarballs require glibc 2.39+ and those GTK/libadwaita
   versions; the GUI's shortcut dialog is built from Adwaita 1.5 widgets so no
   newer libadwaita is needed.
-- **Packaging manifests**: the `v0.1.0` AUR checksums and Homebrew source
-  archive `sha256` are pinned to the published release assets/tag. Refresh them
-  when releasing a new version. Offline builds (Homebrew/Flatpak) still need
-  vendored Cargo crates where noted in
-  [`packaging/README.md`](packaging/README.md). The Fedora COPR spec builds with
+- **Update checks and updates** are available for DNF, APT, Pacman, Zypper, APK,
+  Flatpak, Snap, Cargo, pipx, npm, Homebrew and Distrobox. Nix, AppImage,
+  `~/.local/bin` and standalone desktop entries have no updater view, so they are
+  reported without an update badge. Every check is read-only and timeout-bounded;
+  a provider whose tool or network is unavailable simply contributes no updates
+  plus a warning. On Arch Linux, single-package pacman updates are allowed but
+  carry a partial-upgrade warning, and batch updates always run `pacman -Syu`.
+- **Self-update** replaces binaries only for user-space installs (for example
+  `install.sh` / `~/.local/bin`); rpm, dpkg, pacman and Homebrew installs are never
+  overwritten — Almari prints the exact native upgrade command instead. Downloads
+  are verified against the release `SHA256SUMS` asset before extraction.
+- **Leftover data cleanup** only removes paths Almari recognizes as the app's own
+  user data/config directories, only when explicitly enabled, and prefers moving
+  them to the XDG Trash (`trash-put`/`gio trash`); a permanent `rm` fallback is
+  used only when no trash tool exists and is called out in the result.
+- **Packaging manifests**: the `v0.2.0` AUR checksums and Homebrew source archive
+  `sha256` are `SKIP` placeholders until the release assets exist; refresh them
+  from the release `SHA256SUMS` asset and tag source archive after publishing.
+  Offline builds (Homebrew/Flatpak) still need vendored Cargo crates where noted
+  in [`packaging/README.md`](packaging/README.md). The Fedora COPR spec builds with
   `cargo build --locked`, so the COPR build environment needs access to the
   crates in `Cargo.lock` (or a vendor tarball).
 

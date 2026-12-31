@@ -5,20 +5,38 @@
 //! * live fuzzy search (`/`),
 //! * filter chips (`Tab` / `←` `→` / `1`–`9`),
 //! * a detail inspector for the selected application,
-//! * dry-run-first uninstallation (`u`) with a confirmation modal and typed
-//!   confirmation for protected system packages.
+//! * dry-run-first uninstallation (`x`) with a confirmation modal, typed
+//!   confirmation for protected system packages and opt-in data cleanup,
+//! * update checks, single/grouped updates, pinning, snapshots/diff,
+//!   What's New, the Quick Guide overlay and quick actions.
 //!
 //! When the uninstall command runs (which may invoke `pkexec` and a polkit
 //! prompt), the TUI restores the terminal first so authentication happens on
 //! a normal screen, then re-enters the dashboard and rescans.
 
+use almari::changelog::{current_version, format_for_version, whats_new_title};
+use almari::config::{load_config, save_config};
+use almari::data_paths::detect_leftover_paths;
 use almari::exec::SystemRunner;
-use almari::filter::{dev_sources, fuzzy_score_app, matches_type_filter, native_sources};
+use almari::filter::{
+    dev_sources, fuzzy_score_app, matches_type_filter, native_sources, sort_apps, SortKey,
+};
+use almari::guide::GUIDE_STEPS;
 use almari::model::{
     shell_join, AppType, InstalledApp, SourceKind, UninstallPlan, UninstallResult,
 };
-use almari::uninstall::{build_uninstall_plan, execute_uninstall};
-use almari::scan_all;
+use almari::self_update::{check_self_update, SelfUpdateStatus};
+use almari::snapshot::{
+    diff_snapshot_against_current, format_diff, resolve_snapshot, save_snapshot,
+    maybe_auto_snapshot,
+};
+use almari::state::{load_state, now_unix, save_state, AlmariState};
+use almari::uninstall::{build_uninstall_plan, execute_uninstall_with_options};
+use almari::update::{
+    auto_update_plan, build_update_all_plan, build_update_plan, check_all_updates,
+    execute_update, execute_update_all, UpdateAllPlan, UpdateCheckReport, UpdatePlan,
+};
+use almari::{scan_all, AlmariConfig};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -28,6 +46,8 @@ use ratatui::widgets::{
 };
 use ratatui::{DefaultTerminal, Frame};
 use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -99,9 +119,12 @@ enum Chip {
     Dev,
     Distrobox,
     Other,
+    Updates,
+    Pinned,
+    Broken,
 }
 
-const CHIPS: [Chip; 9] = [
+const CHIPS: [Chip; 12] = [
     Chip::All,
     Chip::Gui,
     Chip::Cli,
@@ -111,6 +134,9 @@ const CHIPS: [Chip; 9] = [
     Chip::Dev,
     Chip::Distrobox,
     Chip::Other,
+    Chip::Updates,
+    Chip::Pinned,
+    Chip::Broken,
 ];
 
 impl Chip {
@@ -125,10 +151,13 @@ impl Chip {
             Chip::Dev => "Dev tools",
             Chip::Distrobox => "Distrobox",
             Chip::Other => "Other / System",
+            Chip::Updates => "Updates",
+            Chip::Pinned => "Pinned",
+            Chip::Broken => "Broken",
         }
     }
 
-    fn matches(self, app: &InstalledApp) -> bool {
+    fn matches(self, app: &InstalledApp, pinned_uids: &[String]) -> bool {
         match self {
             Chip::All => !app.is_other,
             Chip::Gui => !app.is_other && matches_type_filter(app.app_type, AppType::Gui),
@@ -153,6 +182,9 @@ impl Chip {
             }
             Chip::Distrobox => !app.is_other && app.has_source(SourceKind::Distrobox),
             Chip::Other => app.is_other,
+            Chip::Updates => !app.is_other && app.has_update(),
+            Chip::Pinned => !app.is_other && pinned_uids.iter().any(|uid| uid == &app.uid),
+            Chip::Broken => app.is_broken,
         }
     }
 }
@@ -218,6 +250,16 @@ enum Modal {
         plan: UninstallPlan,
         typed: String,
         error: Option<String>,
+        purge_data: bool,
+    },
+    UpdateConfirm {
+        plan: UpdatePlan,
+    },
+    UpdateAll {
+        plan: UpdateAllPlan,
+    },
+    Guide {
+        index: usize,
     },
     Message {
         title: String,
@@ -231,6 +273,11 @@ struct InventoryMeta {
     providers_available: usize,
 }
 
+struct BannerState {
+    whats_new: bool,
+    self_update: Option<SelfUpdateStatus>,
+}
+
 enum BgMsg {
     Scanned {
         scan_id: u64,
@@ -239,6 +286,14 @@ enum BgMsg {
     Planned {
         uid: String,
         result: Result<UninstallPlan, String>,
+    },
+    UpdatesChecked {
+        scan_id: u64,
+        apps: Vec<InstalledApp>,
+        report: UpdateCheckReport,
+    },
+    SelfUpdateChecked {
+        result: Result<SelfUpdateStatus, String>,
     },
 }
 
@@ -258,10 +313,32 @@ struct AppState {
     tick: usize,
     tx: Sender<BgMsg>,
     rx: Receiver<BgMsg>,
+    config: AlmariConfig,
+    persisted: AlmariState,
+    sort: SortKey,
+    banner: BannerState,
+    updates_checking: bool,
+    update_report: Option<UpdateCheckReport>,
+    self_update_checked: bool,
+    pending_auto_update: Option<UpdateAllPlan>,
+    skip_auto_check_once: bool,
 }
 
 impl AppState {
-    fn new(tx: Sender<BgMsg>, rx: Receiver<BgMsg>, status: Option<Status>) -> Self {
+    fn new(
+        tx: Sender<BgMsg>,
+        rx: Receiver<BgMsg>,
+        status: Option<Status>,
+        skip_auto_check_once: bool,
+    ) -> Self {
+        let config = load_config();
+        let persisted = load_state();
+        let version = current_version();
+        let show_guide = persisted.needs_tutorial(version);
+        let banner = BannerState {
+            whats_new: persisted.needs_whats_new(version),
+            self_update: None,
+        };
         Self {
             apps: Vec::new(),
             meta: None,
@@ -273,12 +350,66 @@ impl AppState {
             selected: 0,
             selected_uid: None,
             table_state: TableState::default(),
-            modal: Modal::None,
+            modal: if show_guide {
+                Modal::Guide { index: 0 }
+            } else {
+                Modal::None
+            },
             status,
             tick: 0,
             tx,
             rx,
+            config,
+            persisted,
+            sort: SortKey::Name,
+            banner,
+            updates_checking: false,
+            update_report: None,
+            self_update_checked: false,
+            pending_auto_update: None,
+            skip_auto_check_once,
         }
+    }
+
+    fn banner_text(&self) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if self.banner.whats_new {
+            parts.push(format!(
+                "Almari updated to v{} — press W for What's New",
+                current_version()
+            ));
+        }
+        if let Some(status) = &self.banner.self_update {
+            if status.update_available {
+                let action = match status.manual_upgrade_command() {
+                    Some(command) => format!("upgrade with `{command}`"),
+                    None => "run `almari self-update`".to_string(),
+                };
+                parts.push(format!(
+                    "Almari v{} available — {action} (W for release notes)",
+                    status.latest_version
+                ));
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("   ·   "))
+        }
+    }
+
+    fn acknowledge_whats_new(&mut self) {
+        if self.banner.whats_new {
+            self.persisted.mark_version_seen(current_version());
+            let _ = save_state(&self.persisted);
+            self.banner.whats_new = false;
+        }
+    }
+
+    fn complete_tutorial(&mut self) {
+        self.persisted.complete_tutorial();
+        self.persisted.mark_version_seen(current_version());
+        let _ = save_state(&self.persisted);
     }
 
     /// Indices into `apps` that pass the active chip and fuzzy search, ranked.
@@ -288,7 +419,7 @@ impl AppState {
             .apps
             .iter()
             .enumerate()
-            .filter(|(_, app)| self.chip.matches(app))
+            .filter(|(_, app)| self.chip.matches(app, &self.config.pinned_uids))
             .filter_map(|(index, app)| {
                 let score = if query.is_empty() {
                     None
@@ -368,12 +499,15 @@ impl AppState {
 enum Action {
     Quit,
     Uninstall(PendingUninstall),
+    Update(UpdatePlan),
+    UpdateAll { plan: UpdateAllPlan, auto: bool },
 }
 
 struct PendingUninstall {
     app: InstalledApp,
     plan: UninstallPlan,
     typed: Option<String>,
+    purge_data: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -385,11 +519,42 @@ fn spawn_scan(state: &mut AppState) {
     state.scan_id = state.scan_id.max(1);
     let scan_id = state.scan_id;
     state.loading = true;
+    state.updates_checking = false;
     let tx = state.tx.clone();
+    let config = state.config.clone();
     thread::spawn(move || {
         let result = std::panic::catch_unwind(scan_all)
             .map_err(|_| "inventory scan thread panicked".to_string());
+        if let Ok(report) = &result {
+            let _ = maybe_auto_snapshot(&report.apps, &config);
+        }
         let _ = tx.send(BgMsg::Scanned { scan_id, result });
+    });
+}
+
+fn spawn_update_check(state: &mut AppState) {
+    if state.loading || state.updates_checking {
+        return;
+    }
+    state.updates_checking = true;
+    let scan_id = state.scan_id;
+    let mut apps = state.apps.clone();
+    let tx = state.tx.clone();
+    thread::spawn(move || {
+        let report = check_all_updates(&mut apps, Arc::new(SystemRunner));
+        let _ = tx.send(BgMsg::UpdatesChecked {
+            scan_id,
+            apps,
+            report,
+        });
+    });
+}
+
+fn spawn_self_update_check(state: &mut AppState) {
+    let tx = state.tx.clone();
+    thread::spawn(move || {
+        let result = check_self_update(false).map_err(|err| err.to_string());
+        let _ = tx.send(BgMsg::SelfUpdateChecked { result });
     });
 }
 
@@ -433,11 +598,61 @@ fn handle_messages(state: &mut AppState) {
                             duration_ms: report.duration_ms,
                             providers_available,
                         });
+                        sort_apps(&mut apps, state.sort);
                         state.apps = apps;
                         state.selected = state.selected.min(state.apps.len().saturating_sub(1));
+                        let due = state.persisted.apps_update_check_due(
+                            now_unix(),
+                            state.config.auto_check_interval_mins,
+                        );
+                        if state.skip_auto_check_once {
+                            state.skip_auto_check_once = false;
+                        } else if state.config.auto_check_updates && due {
+                            spawn_update_check(state);
+                        }
                     }
                     Err(error) => {
                         state.status = Some(Status::error(format!("Scan failed: {error}")));
+                    }
+                }
+            }
+            BgMsg::UpdatesChecked {
+                scan_id,
+                mut apps,
+                report,
+            } => {
+                if scan_id != state.scan_id {
+                    continue;
+                }
+                state.updates_checking = false;
+                sort_apps(&mut apps, state.sort);
+                state.apps = apps;
+                state.persisted.mark_apps_update_check(almari::state::now_unix());
+                let _ = save_state(&state.persisted);
+                if state.status.is_none() {
+                    state.status = Some(if report.errors.is_empty() {
+                        Status::info(format!(
+                            "Updates checked: {} available across {} provider(s)",
+                            report.updates_found, report.providers_checked
+                        ))
+                    } else {
+                        Status::warn(format!(
+                            "Updates: {} available ({} provider warning(s))",
+                            report.updates_found,
+                            report.errors.len()
+                        ))
+                    });
+                }
+                state.update_report = Some(report);
+                let auto_plan = auto_update_plan(&state.apps, &state.config);
+                if !auto_plan.groups.is_empty() {
+                    state.pending_auto_update = Some(auto_plan);
+                }
+            }
+            BgMsg::SelfUpdateChecked { result } => {
+                if let Ok(status) = result {
+                    if status.update_available {
+                        state.banner.self_update = Some(status);
                     }
                 }
             }
@@ -457,6 +672,7 @@ fn handle_messages(state: &mut AppState) {
                             plan,
                             typed: String::new(),
                             error: None,
+                            purge_data: false,
                         };
                     }
                     Err(message) => {
@@ -480,10 +696,17 @@ fn handle_messages(state: &mut AppState) {
 
 fn main() -> io::Result<()> {
     let mut resume_status: Option<Status> = None;
+    let mut skip_next_auto_check = false;
 
     loop {
         let (tx, rx) = mpsc::channel::<BgMsg>();
-        let mut state = AppState::new(tx, rx, resume_status.take());
+        let mut state = AppState::new(
+            tx,
+            rx,
+            resume_status.take(),
+            skip_next_auto_check,
+        );
+        skip_next_auto_check = false;
 
         let exit = {
             let mut terminal = ratatui::init();
@@ -497,14 +720,36 @@ fn main() -> io::Result<()> {
             Action::Uninstall(pending) => {
                 resume_status = Some(perform_uninstall(pending));
             }
+            Action::Update(plan) => {
+                resume_status = Some(perform_update(plan));
+            }
+            Action::UpdateAll { plan, auto } => {
+                if auto {
+                    // Prevent an immediate repeat check/auto-update loop when
+                    // an automatic update fails or the interval is zero.
+                    skip_next_auto_check = true;
+                }
+                resume_status = Some(perform_update_all(plan, auto));
+            }
         }
     }
 }
 
 /// Runs with the terminal restored so `pkexec`/polkit can prompt normally.
 fn perform_uninstall(pending: PendingUninstall) -> Status {
-    let PendingUninstall { app, plan, typed } = pending;
-    let result: UninstallResult = execute_uninstall(&app, &plan, typed.as_deref(), Arc::new(SystemRunner));
+    let PendingUninstall {
+        app,
+        plan,
+        typed,
+        purge_data,
+    } = pending;
+    let result: UninstallResult = execute_uninstall_with_options(
+        &app,
+        &plan,
+        typed.as_deref(),
+        Arc::new(SystemRunner),
+        purge_data,
+    );
 
     println!();
     println!("Almari — uninstalling {} ({})", app.name, app.id);
@@ -517,6 +762,9 @@ fn perform_uninstall(pending: PendingUninstall) -> Status {
     println!("{}", result.summary());
     if let Some(note) = &result.verification_note {
         println!("Verification: {note}");
+    }
+    if let Some(note) = &result.purge_note {
+        println!("Data cleanup: {note}");
     }
 
     let ok = result.success && !result.cancelled && result.verified_removed != Some(false);
@@ -535,11 +783,108 @@ fn perform_uninstall(pending: PendingUninstall) -> Status {
     status
 }
 
+fn pause_before_return() {
+    print!("Press Enter to return to Almari… ");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
+}
+
+fn perform_update(plan: UpdatePlan) -> Status {
+    let result = execute_update(&plan, Arc::new(SystemRunner));
+    println!();
+    println!("Almari — updating {} ({})", plan.name, plan.uid);
+    println!("$ {}", plan.shell_command());
+    if !result.stdout.trim().is_empty() {
+        println!("{}", result.stdout.trim_end());
+    }
+    if !result.stderr.trim().is_empty() {
+        eprintln!("{}", result.stderr.trim_end());
+    }
+    println!("{}", result.summary());
+    if let Some(note) = &result.note {
+        println!("{note}");
+    }
+    let status = if result.success && !result.cancelled {
+        Status::success(format!("{}: {}", plan.name, result.summary()))
+    } else if result.cancelled {
+        Status::warn(format!("{}: update cancelled", plan.name))
+    } else {
+        Status::error(format!("{}: {}", plan.name, result.summary()))
+    };
+    pause_before_return();
+    status
+}
+
+fn perform_update_all(plan: UpdateAllPlan, auto: bool) -> Status {
+    let results = execute_update_all(&plan, Arc::new(SystemRunner));
+    if !auto {
+        println!();
+        println!("Almari — Update All ({} update(s))", plan.update_count);
+    }
+    let mut succeeded = 0usize;
+    for (group, result) in plan.groups.iter().zip(results.iter()) {
+        if !auto {
+            println!();
+            println!("$ {}", group.shell_command());
+            if !result.stdout.trim().is_empty() {
+                println!("{}", result.stdout.trim_end());
+            }
+            if !result.stderr.trim().is_empty() {
+                eprintln!("{}", result.stderr.trim_end());
+            }
+            println!("{}", result.summary());
+            if let Some(note) = &result.note {
+                println!("{note}");
+            }
+        }
+        if result.success && !result.cancelled {
+            succeeded += 1;
+        }
+    }
+    if !auto && !plan.skipped_pinned.is_empty() {
+        println!("Skipped pinned: {}", plan.skipped_pinned.join(", "));
+    }
+    let status = if succeeded == plan.groups.len() {
+        Status::success(if auto {
+            format!(
+                "Auto-update: {} group(s) finished",
+                plan.groups.len()
+            )
+        } else {
+            format!("Update All: {} group(s) finished", plan.groups.len())
+        })
+    } else {
+        Status::error(format!(
+            "{}Update All: {succeeded}/{} group(s) succeeded",
+            if auto { "Auto-update: " } else { "" },
+            plan.groups.len()
+        ))
+    };
+    if !auto {
+        pause_before_return();
+    }
+    status
+}
+
 fn run_ui(terminal: &mut DefaultTerminal, state: &mut AppState) -> io::Result<Action> {
     spawn_scan(state);
+    if !state.self_update_checked {
+        state.self_update_checked = true;
+        if state.config.auto_check_self_update {
+            spawn_self_update_check(state);
+        }
+    }
 
     loop {
         handle_messages(state);
+        if matches!(state.modal, Modal::None) {
+            if let Some(plan) = state.pending_auto_update.take() {
+                if !plan.groups.is_empty() {
+                    return Ok(Action::UpdateAll { plan, auto: true });
+                }
+            }
+        }
         terminal.draw(|frame| draw(frame, state))?;
 
         if event::poll(Duration::from_millis(50))? {
@@ -586,6 +931,33 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
             }
             None
         }
+        Modal::Guide { index } => {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('s') | KeyCode::Char('?') => {
+                    state.complete_tutorial();
+                    state.status = Some(Status::info("Quick guide closed — reopen anytime with ?"));
+                }
+                KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+                    if index + 1 >= GUIDE_STEPS.len() {
+                        state.complete_tutorial();
+                        state.status = Some(Status::info(
+                            "Quick guide completed — reopen anytime with ?",
+                        ));
+                    } else {
+                        state.modal = Modal::Guide { index: index + 1 };
+                    }
+                }
+                KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => {
+                    state.modal = Modal::Guide {
+                        index: index.saturating_sub(1),
+                    };
+                }
+                _ => {
+                    state.modal = modal;
+                }
+            }
+            None
+        }
         Modal::Planning { .. } => {
             if matches!(key.code, KeyCode::Esc) || is_quit {
                 state.status = Some(Status::info("Dry-run preview cancelled"));
@@ -599,9 +971,27 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
             plan,
             mut typed,
             mut error,
+            mut purge_data,
         } => {
             if matches!(key.code, KeyCode::Esc) || is_quit {
                 state.status = Some(Status::info("Uninstall cancelled — nothing was changed"));
+                return None;
+            }
+            let has_leftover = !plan.impact.leftover_data_paths.is_empty();
+            if key.code == KeyCode::Tab
+                || (key.code == KeyCode::Char('t') && !plan.protected)
+            {
+                if has_leftover {
+                    purge_data = !purge_data;
+                    error = None;
+                }
+                state.modal = Modal::Preview {
+                    app,
+                    plan,
+                    typed,
+                    error,
+                    purge_data,
+                };
                 return None;
             }
             if key.code == KeyCode::Enter {
@@ -612,6 +1002,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                         plan,
                         typed,
                         error,
+                        purge_data,
                     };
                     return None;
                 }
@@ -625,6 +1016,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                             app,
                             plan,
                             typed: Some(typed.trim().to_string()),
+                            purge_data: purge_data && has_leftover,
                         }));
                     }
                     error = Some(format!(
@@ -635,6 +1027,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                         app,
                         plan,
                         typed: None,
+                        purge_data: purge_data && has_leftover,
                     }));
                 }
             } else if plan.protected {
@@ -643,7 +1036,9 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                         typed.pop();
                         error = None;
                     }
-                    KeyCode::Char(c) if !is_ctrl(&key) && !key.modifiers.contains(KeyModifiers::ALT) => {
+                    KeyCode::Char(c)
+                        if !is_ctrl(&key) && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
                         typed.push(c);
                         error = None;
                     }
@@ -655,8 +1050,308 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                 plan,
                 typed,
                 error,
+                purge_data,
             };
             None
+        }
+        Modal::UpdateConfirm { plan } => {
+            if matches!(key.code, KeyCode::Esc) || is_quit {
+                state.status = Some(Status::info("Update cancelled — nothing was changed"));
+                return None;
+            }
+            if key.code == KeyCode::Enter && plan.can_update {
+                return Some(Action::Update(plan));
+            }
+            state.modal = Modal::UpdateConfirm { plan };
+            None
+        }
+        Modal::UpdateAll { plan } => {
+            if matches!(key.code, KeyCode::Esc) || is_quit {
+                state.status = Some(Status::info("Update All cancelled — nothing was changed"));
+                return None;
+            }
+            if key.code == KeyCode::Enter {
+                if plan.groups.is_empty() {
+                    state.status = Some(Status::info("No updates are available to apply"));
+                    return None;
+                }
+                return Some(Action::UpdateAll { plan, auto: false });
+            }
+            state.modal = Modal::UpdateAll { plan };
+            None
+        }
+    }
+}
+
+fn jump_to_chip(state: &mut AppState, chip: Chip) {
+    state.chip = chip;
+    state.reset_selection();
+}
+
+fn toggle_pin(state: &mut AppState, app: &InstalledApp) {
+    let was_pinned = state.config.is_pinned(&app.uid);
+    let mut next = state.config.clone();
+    if was_pinned {
+        next.unpin(&app.uid);
+    } else {
+        next.pin(&app.uid);
+    }
+    match save_config(&next) {
+        Ok(()) => {
+            state.config = next;
+            state.status = Some(Status::success(if was_pinned {
+                format!("Unpinned {}", app.uid)
+            } else {
+                format!("Pinned {} — Update All will skip it", app.uid)
+            }));
+        }
+        Err(err) => {
+            state.status = Some(Status::error(format!("Could not save pin: {err}")));
+        }
+    }
+}
+
+/// Copy text to the desktop clipboard via the first available helper. The
+/// helper is invoked directly with argv (never through a shell).
+fn copy_to_clipboard(text: &str) -> Result<&'static str, String> {
+    let candidates: [(&'static str, &[&str]); 3] = [
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+    ];
+    let mut last_error = String::new();
+    for (program, args) in candidates {
+        let spawned = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(err) => {
+                last_error = format!("{program}: {err}");
+                continue;
+            }
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            if stdin.write_all(text.as_bytes()).is_err() {
+                let _ = child.wait();
+                last_error = format!("{program}: could not write to stdin");
+                continue;
+            }
+        }
+        match child.wait() {
+            Ok(status) if status.success() => return Ok(program),
+            Ok(status) => last_error = format!("{program}: exited with {status}"),
+            Err(err) => last_error = format!("{program}: {err}"),
+        }
+    }
+    Err(last_error)
+}
+
+fn copy_selected_command(state: &mut AppState) {
+    let filtered = state.filtered_indices();
+    let Some(app) = state.selected_app(&filtered).cloned() else {
+        return;
+    };
+    let (label, text) = if let Some(info) = app.update_info.as_ref() {
+        if !info.update_cmd.is_empty() {
+            ("update", shell_join(&info.update_cmd))
+        } else {
+            ("uninstall", shell_join(&app.uninstall_cmd))
+        }
+    } else if !app.uninstall_cmd.is_empty() {
+        ("uninstall", shell_join(&app.uninstall_cmd))
+    } else {
+        state.status = Some(Status::warn(format!(
+            "{} has no update or uninstall command",
+            app.name
+        )));
+        return;
+    };
+    match copy_to_clipboard(&text) {
+        Ok(tool) => {
+            state.status = Some(Status::success(format!(
+                "Copied {label} command via {tool}: {text}"
+            )));
+        }
+        Err(_) => {
+            state.modal = Modal::Message {
+                title: "Copy command".to_string(),
+                body: format!(
+                    "No clipboard tool (wl-copy, xclip or xsel) was available.\n\nCopy this command manually:\n\n  {text}"
+                ),
+            };
+        }
+    }
+}
+
+fn open_whats_new(state: &mut AppState) {
+    state.acknowledge_whats_new();
+    let mut body = format_for_version(current_version());
+    if let Some(status) = state.banner.self_update.as_ref() {
+        if status.update_available {
+            body.push_str(&format!(
+                "\nAlmari update available: v{} → v{}\n",
+                status.current_version, status.latest_version
+            ));
+            match status.manual_upgrade_command() {
+                Some(command) => body.push_str(&format!("Upgrade command: {command}\n")),
+                None => body.push_str(
+                    "Run `almari self-update` to download, verify SHA-256 and replace the user-space install.\n",
+                ),
+            }
+        }
+    }
+    state.modal = Modal::Message {
+        title: whats_new_title(current_version()),
+        body,
+    };
+}
+
+fn open_diff(state: &mut AppState) {
+    let title;
+    let body = match resolve_snapshot(None) {
+        Ok(saved) => {
+            let diff = diff_snapshot_against_current(&saved.snapshot, &state.apps);
+            title = format!("Snapshot diff — {}", saved.file_name);
+            format_diff(&diff, &saved.file_name, "current inventory")
+        }
+        Err(_) => {
+            title = "Snapshot diff".to_string();
+            "No snapshots saved yet.\n\nPress S to save a snapshot of the current inventory, then press D again to compare.".to_string()
+        }
+    };
+    state.modal = Modal::Message { title, body };
+}
+
+/// Pick the first existing user data/config path for `app`.
+fn pick_data_path(app: &InstalledApp) -> Option<PathBuf> {
+    let mut candidates = app.data_paths.clone();
+    for path in detect_leftover_paths(app) {
+        if !candidates.contains(&path) {
+            candidates.push(path);
+        }
+    }
+    candidates.into_iter().find(|path| path.exists())
+}
+
+fn spawn_detached(program: &str, args: &[String]) -> Result<(), String> {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("{program}: {err}"))
+}
+
+fn launch_selected_app(state: &mut AppState) {
+    let filtered = state.filtered_indices();
+    let Some(app) = state.selected_app(&filtered).cloned() else {
+        return;
+    };
+    if !matches!(app.app_type, AppType::Gui | AppType::Hybrid) {
+        state.status = Some(Status::warn(format!(
+            "{} is not a GUI application — press c to copy its command",
+            app.name
+        )));
+        return;
+    }
+    let mut errors: Vec<String> = Vec::new();
+    if let Some(desktop) = app.desktop_file.as_ref() {
+        if let Some(stem) = desktop.file_stem().and_then(|stem| stem.to_str()) {
+            let stem = stem.to_string();
+            match spawn_detached("gtk-launch", &[stem]) {
+                Ok(()) => {
+                    state.status = Some(Status::success(format!("Launched {}", app.name)));
+                    return;
+                }
+                Err(err) => errors.push(err),
+            }
+        }
+        let path = desktop.to_string_lossy().into_owned();
+        match spawn_detached("gio", &["launch".to_string(), path]) {
+            Ok(()) => {
+                state.status = Some(Status::success(format!("Launched {}", app.name)));
+                return;
+            }
+            Err(err) => errors.push(err),
+        }
+    }
+    if let Some(exec) = app.exec_path.as_deref().filter(|path| !path.trim().is_empty()) {
+        match spawn_detached(exec, &[]) {
+            Ok(()) => {
+                state.status = Some(Status::success(format!("Launched {}", app.name)));
+                return;
+            }
+            Err(err) => errors.push(err),
+        }
+    }
+    state.status = Some(Status::warn(format!(
+        "Could not launch {}: {}",
+        app.name,
+        errors
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "no desktop entry or executable path".to_string())
+    )));
+}
+
+fn open_selected_data_folder(state: &mut AppState) {
+    let filtered = state.filtered_indices();
+    let Some(app) = state.selected_app(&filtered).cloned() else {
+        return;
+    };
+    let Some(path) = pick_data_path(&app) else {
+        state.status = Some(Status::warn(format!(
+            "No data or config folder detected for {}",
+            app.name
+        )));
+        return;
+    };
+    let target = if path.is_dir() {
+        path
+    } else {
+        path.parent().map(PathBuf::from).unwrap_or(path)
+    };
+    let target_arg = target.to_string_lossy().into_owned();
+    let mut errors = Vec::new();
+    for (program, args) in [
+        ("xdg-open", vec![target_arg.clone()]),
+        ("gio", vec!["open".to_string(), target_arg.clone()]),
+    ] {
+        match spawn_detached(program, &args) {
+            Ok(()) => {
+                state.status = Some(Status::success(format!(
+                    "Opened {} in the file manager",
+                    target.display()
+                )));
+                return;
+            }
+            Err(err) => errors.push(err),
+        }
+    }
+    state.status = Some(Status::warn(format!(
+        "Could not open {}: {}",
+        target.display(),
+        errors.join("; ")
+    )));
+}
+
+fn save_current_snapshot(state: &mut AppState) {
+    match save_snapshot(&state.apps, Some("manual")) {
+        Ok(path) => {
+            state.status = Some(Status::success(format!(
+                "Saved snapshot {} ({} apps)",
+                path.display(),
+                state.apps.len()
+            )));
+        }
+        Err(err) => {
+            state.status = Some(Status::error(format!("Could not save snapshot: {err}")));
         }
     }
 }
@@ -704,9 +1399,13 @@ fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
             if !state.search.is_empty() {
                 state.search.clear();
                 state.reset_selection();
+            } else if state.banner_text().is_some() {
+                state.acknowledge_whats_new();
+                state.banner.self_update = None;
+                state.status = Some(Status::info("Banner dismissed"));
             }
         }
-        KeyCode::Char('u') | KeyCode::Delete => {
+        KeyCode::Char('x') | KeyCode::Delete => {
             let filtered = state.filtered_indices();
             if let Some(app) = state.selected_app(&filtered).cloned() {
                 if app.uninstall_cmd.is_empty() {
@@ -719,16 +1418,70 @@ fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                 }
             }
         }
+        KeyCode::Char('u') => {
+            let filtered = state.filtered_indices();
+            if let Some(app) = state.selected_app(&filtered).cloned() {
+                let plan = build_update_plan(&app, &state.config);
+                if plan.can_update {
+                    state.modal = Modal::UpdateConfirm { plan };
+                } else {
+                    state.status = Some(Status::warn(
+                        plan.blocked_reason
+                            .unwrap_or_else(|| "No update command is available".to_string()),
+                    ));
+                }
+            }
+        }
+        KeyCode::Char('U') => {
+            let plan = build_update_all_plan(&state.apps, &state.config.pinned_uids);
+            if plan.groups.is_empty() {
+                state.status = Some(Status::info(if state.updates_checking {
+                    "Still checking for updates in the background…"
+                } else {
+                    "No updates are available — press R to check again"
+                }));
+            } else {
+                state.modal = Modal::UpdateAll { plan };
+            }
+        }
+        KeyCode::Char('p') => {
+            let filtered = state.filtered_indices();
+            if let Some(app) = state.selected_app(&filtered).cloned() {
+                toggle_pin(state, &app);
+            }
+        }
+        KeyCode::Char('c') => copy_selected_command(state),
+        KeyCode::Char('L') => launch_selected_app(state),
+        KeyCode::Char('o') => open_selected_data_folder(state),
+        KeyCode::Char('D') => open_diff(state),
+        KeyCode::Char('S') => save_current_snapshot(state),
+        KeyCode::Char('W') => open_whats_new(state),
+        KeyCode::Char('s') => {
+            state.sort = state.sort.next();
+            sort_apps(&mut state.apps, state.sort);
+            state.table_state = TableState::default();
+            state.status = Some(Status::info(format!("Sorted by {}", state.sort.label())));
+        }
+        KeyCode::Char('R') => {
+            spawn_update_check(state);
+            state.status = Some(Status::info("Checking for updates in the background…"));
+        }
         KeyCode::Char('r') | KeyCode::F(5) => {
             spawn_scan(state);
             state.status = Some(Status::info("Refreshing inventory…"));
         }
-        KeyCode::Char('?') | KeyCode::F(1) => {
+        KeyCode::Char('?') => {
+            state.modal = Modal::Guide { index: 0 };
+        }
+        KeyCode::F(1) => {
             state.modal = Modal::Message {
                 title: "Almari — Help & shortcuts".to_string(),
                 body: HELP_TEXT.to_string(),
             };
         }
+        KeyCode::Char('e') => jump_to_chip(state, Chip::Updates),
+        KeyCode::Char('P') => jump_to_chip(state, Chip::Pinned),
+        KeyCode::Char('b') => jump_to_chip(state, Chip::Broken),
         KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
             let next = (chip_index(state.chip) + 1) % CHIPS.len();
             state.chip = CHIPS[next];
@@ -790,27 +1543,44 @@ Navigation
   Tab, →/l        Next filter chip
   Shift-Tab, ←/h  Previous filter chip
   1–9             Jump to a filter chip directly
+  e, P, b         Jump to Updates, Pinned, Broken
+  s               Cycle sort: Name → Size → Date → Source
 
 Search & filters
   /               Edit the fuzzy search (live)
   Enter, Esc      Leave search editing
   Ctrl+U          Clear the search while editing
-  Esc             Clear the active search
+  Esc             Clear the active search or dismiss the banner
 
-Actions
-  u, Delete       Build a dry-run uninstall preview
+Updates & lifecycle
+  u               Update selected application
+  U               Update All (skips pinned apps, grouped by provider)
+  R               Re-check updates in the background
+  p               Pin / unpin selected application
+  c               Copy update or uninstall command to clipboard
+  L               Launch selected GUI application
+  o               Open the selected app's data/config folder
+  D               Diff latest snapshot against current inventory
+  S               Save a snapshot of the current inventory
+  W               What's New release notes
+  ?               Quick Guide / tutorial overlay (F1: shortcut help)
+
+Uninstall
+  x, Delete       Build a dry-run uninstall preview
   r, F5           Rescan all providers
-  ?               Show this help
+  ?               Show the Quick Guide
   q, Ctrl+C       Quit
 
 Uninstall preview
   Enter           Confirm and run the uninstall command
   Esc             Cancel (nothing is changed)
+  Tab             Toggle “Also remove user data/config” (off by default;
+                  enabled paths are moved to Trash after a successful removal)
   Protected system packages require typing the package id
   exactly before Enter is accepted.
 
 Almari runs discovery unprivileged. Only the single system
-uninstall command is escalated via pkexec.";
+uninstall/update command is escalated via pkexec.";
 
 // ---------------------------------------------------------------------------
 // Rendering
@@ -820,12 +1590,14 @@ fn draw(frame: &mut Frame, state: &mut AppState) {
     let area = frame.area();
     let filtered = state.filtered_indices();
     state.sync_selection(&filtered);
+    let banner = state.banner_text();
 
-    let [header_area, search_area, tabs_area, body_area, status_area, hints_area] =
+    let [header_area, search_area, tabs_area, banner_area, body_area, status_area, hints_area] =
         Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
+            Constraint::Length(if banner.is_some() { 1 } else { 0 }),
             Constraint::Min(5),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -835,6 +1607,9 @@ fn draw(frame: &mut Frame, state: &mut AppState) {
     draw_header(frame, header_area, state);
     draw_search(frame, search_area, state);
     draw_chips(frame, tabs_area, state);
+    if let Some(text) = &banner {
+        draw_banner(frame, banner_area, text);
+    }
 
     let show_detail = body_area.width >= 84;
     if show_detail {
@@ -859,11 +1634,48 @@ fn draw(frame: &mut Frame, state: &mut AppState) {
             plan,
             typed,
             error,
-        } => draw_preview(frame, area, app, plan, typed, error.as_deref()),
+            purge_data,
+        } => draw_preview(
+            frame,
+            area,
+            app,
+            plan,
+            typed,
+            error.as_deref(),
+            *purge_data,
+        ),
+        Modal::UpdateConfirm { plan } => draw_update_confirm(frame, area, plan),
+        Modal::UpdateAll { plan } => draw_update_all(frame, area, plan),
+        Modal::Guide { index } => draw_guide(frame, area, *index),
     }
 }
 
+fn draw_banner(frame: &mut Frame, area: Rect, text: &str) {
+    let line = Line::from(vec![
+        Span::styled(
+            " ▸ ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(YELLOW)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {text}"),
+            Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "   Esc dismiss · W What's New",
+            Style::default().fg(DIM),
+        ),
+    ]);
+    frame.render_widget(
+        Paragraph::new(line).style(Style::default().bg(Color::Rgb(48, 42, 24))),
+        area,
+    );
+}
+
 fn draw_header(frame: &mut Frame, area: Rect, state: &AppState) {
+    let updates = state.apps.iter().filter(|app| app.has_update()).count();
     let stats = match (&state.meta, state.loading) {
         (Some(meta), true) => format!(
             "{} {} apps · refreshing… ",
@@ -871,9 +1683,12 @@ fn draw_header(frame: &mut Frame, area: Rect, state: &AppState) {
             meta.total
         ),
         (Some(meta), false) => format!(
-            "{} apps · {} providers · {:.2} s ",
+            "{} apps · {} update(s){} · {} providers · sort: {} · {:.2} s ",
             meta.total,
+            updates,
+            if state.updates_checking { " (checking…)" } else { "" },
             meta.providers_available,
+            state.sort.as_str(),
             meta.duration_ms as f64 / 1000.0
         ),
         (None, _) => format!("{} scanning… ", spinner(state.tick)),
@@ -939,7 +1754,11 @@ fn draw_chips(frame: &mut Frame, area: Rect, state: &AppState) {
     let titles: Vec<Line> = CHIPS
         .iter()
         .map(|chip| {
-            let count = state.apps.iter().filter(|app| chip.matches(app)).count();
+            let count = state
+                .apps
+                .iter()
+                .filter(|app| chip.matches(app, &state.config.pinned_uids))
+                .count();
             Line::from(format!(" {} {} ", chip.label(), count))
         })
         .collect();
@@ -969,7 +1788,11 @@ fn source_badge(source: SourceKind) -> Span<'static> {
 
 fn draw_table(frame: &mut Frame, area: Rect, state: &mut AppState, filtered: &[usize]) {
     let block = Block::bordered()
-        .title(format!(" Applications · {} shown ", filtered.len()))
+        .title(format!(
+            " Applications · {} shown · sort: {} ",
+            filtered.len(),
+            state.sort.as_str()
+        ))
         .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
         .border_style(Style::default().fg(Color::Rgb(64, 68, 84)));
 
@@ -1016,15 +1839,48 @@ fn draw_table(frame: &mut Frame, area: Rect, state: &mut AppState, filtered: &[u
     }
 
     let narrow = area.width < 64;
+    let pinned_uids = &state.config.pinned_uids;
     let rows: Vec<Row> = filtered
         .iter()
         .map(|index| {
             let app = &state.apps[*index];
-            let name = if app.is_other {
-                Span::styled(app.name.clone(), Style::default().fg(DIM))
+            let pinned = pinned_uids.iter().any(|uid| uid == &app.uid);
+            let mut name_spans: Vec<Span> = Vec::new();
+            if pinned {
+                name_spans.push(Span::styled(
+                    "★ ",
+                    Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+                ));
+            }
+            if app.is_broken {
+                name_spans.push(Span::styled(
+                    "⚠ ",
+                    Style::default().fg(RED).add_modifier(Modifier::BOLD),
+                ));
+            }
+            if app.has_update() {
+                name_spans.push(Span::styled(
+                    "↑ ",
+                    Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+                ));
+            }
+            let name_style = if app.is_other {
+                Style::default().fg(DIM)
+            } else if app.is_broken {
+                Style::default().fg(RED)
             } else {
-                Span::styled(app.name.clone(), Style::default().fg(TEXT))
+                Style::default().fg(TEXT)
             };
+            name_spans.push(Span::styled(app.name.clone(), name_style));
+            if narrow {
+                if let Some(info) = app.update_info.as_ref() {
+                    name_spans.push(Span::styled(
+                        format!(" ↑ {}", info.available_version),
+                        Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+                    ));
+                }
+            }
+            let name = Line::from(name_spans);
             let primary = app.primary_source();
             let mut source_spans = vec![Span::styled(
                 primary.label().to_string(),
@@ -1040,15 +1896,23 @@ fn draw_table(frame: &mut Frame, area: Rect, state: &mut AppState, filtered: &[u
             }
             let type_style = Style::default().fg(app_type_color(app.app_type));
             let mut cells = vec![
-                Cell::from(Line::from(name)),
+                Cell::from(name),
                 Cell::from(Line::from(Span::styled(app.app_type.label(), type_style))),
                 Cell::from(Line::from(source_spans)),
             ];
             if !narrow {
-                cells.push(Cell::from(Line::from(Span::styled(
-                    app.version.clone().unwrap_or_else(|| "—".to_string()),
-                    Style::default().fg(DIM),
-                ))));
+                let version_cell = if let Some(info) = app.update_info.as_ref() {
+                    Span::styled(
+                        format!("↑ {}", info.available_version),
+                        Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    Span::styled(
+                        app.version.clone().unwrap_or_else(|| "—".to_string()),
+                        Style::default().fg(DIM),
+                    )
+                };
+                cells.push(Cell::from(Line::from(version_cell)));
             }
             Row::new(cells)
         })
@@ -1113,7 +1977,7 @@ fn value_or_dash(value: Option<&str>) -> String {
     }
 }
 
-fn detail_lines(app: &InstalledApp) -> Vec<Line<'static>> {
+fn detail_lines(app: &InstalledApp, pinned: bool) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = Vec::new();
     lines.push(Line::from(Span::styled(
         format!(" {}", app.name),
@@ -1153,6 +2017,63 @@ fn detail_lines(app: &InstalledApp) -> Vec<Line<'static>> {
             Style::default().fg(TEXT),
         ),
     ]));
+    lines.push(Line::from(vec![
+        label_span("Install date"),
+        Span::styled(
+            value_or_dash(app.install_date.as_deref()),
+            Style::default().fg(TEXT),
+        ),
+    ]));
+    lines.push(Line::from(vec![
+        label_span("Pinned"),
+        Span::styled(
+            if pinned { "yes — Update All skips it (press p to unpin)" } else { "no (press p to pin)" },
+            Style::default().fg(if pinned { YELLOW } else { DIM }),
+        ),
+    ]));
+    if app.is_broken {
+        lines.push(Line::from(vec![
+            label_span("Broken"),
+            Span::styled(
+                app.broken_reason
+                    .clone()
+                    .unwrap_or_else(|| "orphaned entry".to_string()),
+                Style::default().fg(RED).add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    }
+    if let Some(info) = app.update_info.as_ref() {
+        lines.push(Line::from(vec![
+            label_span("Update"),
+            Span::styled(
+                format!(
+                    "↑ {} → {}",
+                    if info.current_version.trim().is_empty() {
+                        value_or_dash(app.version.as_deref())
+                    } else {
+                        info.current_version.clone()
+                    },
+                    info.available_version
+                ),
+                Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        if !info.update_cmd.is_empty() {
+            lines.push(Line::from(vec![
+                label_span("Upd. cmd"),
+                Span::styled(shell_join(&info.update_cmd), Style::default().fg(TEXT)),
+            ]));
+        }
+    }
+    if let Some(container) = app.distrobox_container.as_deref() {
+        lines.push(Line::from(vec![
+            label_span("Container"),
+            Span::styled(
+                format!("Distrobox · {container}"),
+                Style::default().fg(ORANGE).add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    }
     if let Some(size) = app.size.as_deref().filter(|s| !s.trim().is_empty()) {
         lines.push(Line::from(vec![
             label_span("Size"),
@@ -1248,12 +2169,38 @@ fn detail_lines(app: &InstalledApp) -> Vec<Line<'static>> {
             ]));
         }
     }
+    let mut leftover = detect_leftover_paths(app);
+    for path in &app.data_paths {
+        if !leftover.contains(path) {
+            leftover.push(path.clone());
+        }
+    }
+    if !leftover.is_empty() {
+        lines.push(Line::from(label_span("Leftover data")));
+        for path in leftover.iter().take(4) {
+            lines.push(Line::from(Span::styled(
+                format!("  {}", path.display()),
+                Style::default().fg(YELLOW),
+            )));
+        }
+        if leftover.len() > 4 {
+            lines.push(Line::from(Span::styled(
+                format!("  … and {} more", leftover.len() - 4),
+                Style::default().fg(DIM),
+            )));
+        }
+        lines.push(Line::from(Span::styled(
+            "  Removed only if enabled in the uninstall preview (moved to Trash).",
+            Style::default().fg(DIM),
+        )));
+        lines.push(Line::from(""));
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         if app.sources.len() > 1 {
             " Merged from multiple providers — app appears once."
         } else {
-            " Press u to preview safe removal."
+            " u update · x uninstall · p pin · c copy · L launch · o open data"
         },
         Style::default().fg(DIM),
     )));
@@ -1276,7 +2223,7 @@ fn draw_detail(frame: &mut Frame, area: Rect, state: &AppState, filtered: &[usiz
         );
         return;
     };
-    let lines = detail_lines(app);
+    let lines = detail_lines(app, state.config.is_pinned(&app.uid));
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -1303,8 +2250,12 @@ fn draw_status(frame: &mut Frame, area: Rect, state: &AppState, visible: usize) 
     } else if state.meta.is_some() {
         (
             format!(
-                " Ready · {} visible in this view · {} hidden system/meta package(s) under Other / System",
+                " Ready · {} visible · sort: {} · {} update(s) · {} pinned{} · {} hidden under Other / System",
                 visible,
+                state.sort.as_str(),
+                state.apps.iter().filter(|app| app.has_update()).count(),
+                state.apps.iter().filter(|app| state.config.is_pinned(&app.uid)).count(),
+                if state.updates_checking { " · checking updates…" } else { "" },
                 state.apps.iter().filter(|app| app.is_other).count()
             ),
             DIM,
@@ -1324,18 +2275,21 @@ fn draw_status(frame: &mut Frame, area: Rect, state: &AppState, visible: usize) 
 fn draw_hints(frame: &mut Frame, area: Rect, state: &AppState) {
     let hint = match &state.modal {
         Modal::Preview { plan, .. } if plan.protected => {
-            " Type the package id above, then Enter to confirm   ·   Esc cancel   ·   nothing runs without it"
+            " Type the package id above, then Enter to confirm   ·   Tab toggle data purge   ·   Esc cancel"
         }
         Modal::Preview { .. } => {
-            " Enter confirm uninstall   ·   Esc cancel   ·   dry-run preview only until you confirm"
+            " Enter confirm uninstall   ·   Tab toggle data purge   ·   Esc cancel   ·   dry-run preview only"
         }
         Modal::Planning { .. } => " Dry-run preview is running…   ·   Esc cancel",
+        Modal::UpdateConfirm { .. } => " Enter confirm & update   ·   Esc cancel   ·   nothing runs until you confirm",
+        Modal::UpdateAll { .. } => " Enter run grouped updates   ·   Esc cancel   ·   pinned apps are skipped",
+        Modal::Guide { .. } => " Enter/→ next card   ·   ← back   ·   Esc skip & close",
         Modal::Message { .. } => " Esc / Enter close",
         Modal::None if state.editing_search => {
             " Type to filter (fuzzy)   ·   Enter apply   ·   Ctrl+U clear   ·   Esc stop editing"
         }
         Modal::None => {
-            " ↑↓/jk move · PgUp/PgDn page · Tab/←→ chips · / search · u uninstall · r rescan · ? help · q quit"
+            " ↑↓ move · Tab chips · / search · u update · U update all · x uninstall · p pin · s sort · c copy · L launch · o open data · ? guide · q quit"
         }
     };
     frame.render_widget(
@@ -1501,6 +2455,60 @@ fn preview_lines(app: &InstalledApp, plan: &UninstallPlan) -> Vec<Line<'static>>
             ),
         ]));
     }
+    if !plan.impact.additional_packages_removed.is_empty() {
+        let joined: String = plan
+            .impact
+            .additional_packages_removed
+            .iter()
+            .take(8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = plan.impact.additional_packages_removed.len().saturating_sub(8);
+        lines.push(Line::from(vec![
+            label_span("Reverse deps"),
+            Span::styled(
+                if more > 0 {
+                    format!("{joined} … +{more} more")
+                } else {
+                    joined
+                },
+                Style::default().fg(YELLOW),
+            ),
+        ]));
+    }
+    if plan.impact.leftover_data_paths.is_empty() {
+        lines.push(Line::from(vec![
+            label_span("Leftover data"),
+            Span::styled("none detected", Style::default().fg(DIM)),
+        ]));
+    } else {
+        lines.push(Line::from(vec![
+            label_span("Leftover data"),
+            Span::styled(
+                format!(
+                    "{} path(s) — only removed when enabled below (Trash)",
+                    plan.impact.leftover_data_paths.len()
+                ),
+                Style::default().fg(YELLOW),
+            ),
+        ]));
+        for path in plan.impact.leftover_data_paths.iter().take(5) {
+            lines.push(Line::from(Span::styled(
+                format!("   {}", path.display()),
+                Style::default().fg(YELLOW),
+            )));
+        }
+        if plan.impact.leftover_data_paths.len() > 5 {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "   … and {} more",
+                    plan.impact.leftover_data_paths.len() - 5
+                ),
+                Style::default().fg(DIM),
+            )));
+        }
+    }
     if !plan.dry_run_output.trim().is_empty() {
         let preview: Vec<&str> = plan
             .dry_run_output
@@ -1579,6 +2587,7 @@ fn draw_preview(
     plan: &UninstallPlan,
     typed: &str,
     error: Option<&str>,
+    purge_data: bool,
 ) {
     let width = 92.min(area.width.saturating_sub(2)).max(30);
     // inner width minus border (2) and one-cell padding on each side (2)
@@ -1595,7 +2604,13 @@ fn draw_preview(
             }
         })
         .sum();
-    let footer_height: u16 = if plan.protected { 3 } else { 2 };
+    let footer_height: u16 = if !plan.can_uninstall {
+        2
+    } else if plan.protected {
+        4
+    } else {
+        3
+    };
     let height = (estimated_body as u16 + footer_height + 3)
         .min(area.height.saturating_sub(2))
         .max(8);
@@ -1640,6 +2655,28 @@ fn draw_preview(
         body_area,
     );
 
+    let has_leftover = !plan.impact.leftover_data_paths.is_empty();
+    let toggle_line = Line::from(vec![
+        Span::styled("   ", Style::default()),
+        Span::styled(
+            format!("[{}] ", if purge_data && has_leftover { "x" } else { " " }),
+            Style::default()
+                .fg(if has_leftover { YELLOW } else { DIM })
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "Also remove user data/config",
+            Style::default().fg(if has_leftover { TEXT } else { DIM }),
+        ),
+        Span::styled(
+            if has_leftover {
+                "  (Tab toggles; moved to Trash)"
+            } else {
+                "  (no detected paths)"
+            },
+            Style::default().fg(DIM),
+        ),
+    ]);
     let footer_lines: Vec<Line> = if !plan.can_uninstall {
         vec![
             Line::from(Span::styled(
@@ -1690,6 +2727,7 @@ fn draw_preview(
                 Span::styled("   ·   Esc cancel (nothing changes)", Style::default().fg(DIM)),
             ]));
         }
+        lines.push(toggle_line);
         lines
     } else {
         vec![
@@ -1701,10 +2739,465 @@ fn draw_preview(
                 ),
                 Span::styled("   ·   Esc cancel", Style::default().fg(DIM)),
             ]),
+            toggle_line,
         ]
     };
     frame.render_widget(
         Paragraph::new(footer_lines).wrap(Wrap { trim: false }),
         footer_area,
     );
+}
+
+
+fn update_plan_lines(plan: &UpdatePlan) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!(" {}  ", plan.name),
+            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(plan.uid.clone(), Style::default().fg(DIM)),
+        Span::raw("  "),
+        source_badge(plan.source),
+    ]));
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        label_span("Version"),
+        Span::styled(
+            format!(
+                "{} → {}",
+                value_or_dash(plan.current_version.as_deref()),
+                value_or_dash(plan.available_version.as_deref())
+            ),
+            Style::default().fg(TEXT),
+        ),
+    ]));
+    lines.push(Line::from(vec![
+        label_span("Command"),
+        Span::styled(plan.shell_command(), Style::default().fg(TEXT)),
+    ]));
+    if let Some(dry) = plan.dry_run_shell_command() {
+        lines.push(Line::from(vec![
+            label_span("Dry-run"),
+            Span::styled(dry, Style::default().fg(DIM)),
+        ]));
+    }
+    lines.push(Line::from(vec![
+        label_span("Elevation"),
+        Span::styled(
+            if plan.requires_elevation {
+                "pkexec (single command)"
+            } else {
+                "not required"
+            },
+            Style::default().fg(TEXT),
+        ),
+    ]));
+    if plan.pinned {
+        lines.push(Line::from(vec![
+            label_span("Pinned"),
+            Span::styled(
+                "yes — Update All skips it; this explicit update still proceeds",
+                Style::default().fg(YELLOW),
+            ),
+        ]));
+    }
+    for warning in &plan.warnings {
+        lines.push(Line::from(vec![
+            Span::raw(" "),
+            Span::styled("⚠ ", Style::default().fg(YELLOW).add_modifier(Modifier::BOLD)),
+            Span::styled(warning.clone(), Style::default().fg(YELLOW)),
+        ]));
+    }
+    lines
+}
+
+fn draw_update_confirm(frame: &mut Frame, area: Rect, plan: &UpdatePlan) {
+    let width = 88.min(area.width.saturating_sub(2)).max(30);
+    let text_width = width.saturating_sub(4).max(1) as usize;
+    let body_lines = update_plan_lines(plan);
+    let estimated: usize = body_lines
+        .iter()
+        .map(|line| {
+            let chars = line.width();
+            if chars == 0 { 1 } else { chars.div_ceil(text_width) }
+        })
+        .sum();
+    let height = (estimated as u16 + 5)
+        .min(area.height.saturating_sub(2))
+        .max(8);
+    let rect = centered_rect(area, width, height);
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(" Update selected application ")
+        .title_alignment(Alignment::Center)
+        .title_style(Style::default().fg(GREEN).add_modifier(Modifier::BOLD))
+        .border_style(Style::default().fg(GREEN))
+        .style(Style::default().bg(BG_MODAL));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let [body_area, footer_area] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+    frame.render_widget(
+        Paragraph::new(body_lines)
+            .wrap(Wrap { trim: false })
+            .block(Block::new().padding(ratatui::widgets::Padding::uniform(1))),
+        body_area,
+    );
+    let footer = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "   Enter confirm & update",
+                Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   ·   Esc cancel", Style::default().fg(DIM)),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(footer), footer_area);
+}
+
+fn draw_update_all(frame: &mut Frame, area: Rect, plan: &UpdateAllPlan) {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        format!(
+            " {} update(s) across {} provider group(s)",
+            plan.update_count,
+            plan.groups.len()
+        ),
+        Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(""));
+    for group in &plan.groups {
+        let scope = group
+            .container
+            .as_deref()
+            .map(|container| format!("Distrobox container {container}"))
+            .unwrap_or_else(|| group.source.label().to_string());
+        lines.push(Line::from(vec![
+            Span::styled(" ▸ ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("{scope} ({} app(s))", group.app_uids.len()),
+                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+            ),
+        ]));
+        lines.push(Line::from(Span::styled(
+            format!("   {}: {}", group.app_names.join(", "), group.shell_command()),
+            Style::default().fg(TEXT),
+        )));
+        if let Some(dry) = group.dry_run_shell_command() {
+            lines.push(Line::from(Span::styled(
+                format!("   dry-run: {dry}"),
+                Style::default().fg(DIM),
+            )));
+        }
+        for warning in &group.warnings {
+            lines.push(Line::from(Span::styled(
+                format!("   ⚠ {warning}"),
+                Style::default().fg(YELLOW),
+            )));
+        }
+        lines.push(Line::from(""));
+    }
+    if !plan.skipped_pinned.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!(" Skipped pinned: {}", plan.skipped_pinned.join(", ")),
+            Style::default().fg(YELLOW),
+        )));
+    }
+    for warning in &plan.warnings {
+        lines.push(Line::from(Span::styled(
+            format!(" ⚠ {warning}"),
+            Style::default().fg(YELLOW),
+        )));
+    }
+    if plan.groups.is_empty() {
+        lines.push(Line::from(Span::styled(
+            " No updates are available to apply.",
+            Style::default().fg(DIM),
+        )));
+    }
+
+    let width = 92.min(area.width.saturating_sub(2)).max(36);
+    let height = (lines.len() as u16 + 4)
+        .min(area.height.saturating_sub(2))
+        .max(8);
+    let rect = centered_rect(area, width, height);
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(" Update All — grouped by provider ")
+        .title_alignment(Alignment::Center)
+        .title_style(Style::default().fg(GREEN).add_modifier(Modifier::BOLD))
+        .border_style(Style::default().fg(GREEN))
+        .style(Style::default().bg(BG_MODAL));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let [body_area, footer_area] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(Block::new().padding(ratatui::widgets::Padding::uniform(1))),
+        body_area,
+    );
+    let footer = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "   Enter run grouped updates",
+                Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "   ·   Esc cancel   ·   pinned apps are skipped",
+                Style::default().fg(DIM),
+            ),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(footer), footer_area);
+}
+
+fn draw_guide(frame: &mut Frame, area: Rect, index: usize) {
+    let total = GUIDE_STEPS.len();
+    let step = &GUIDE_STEPS[index.min(total - 1)];
+    let width = 86.min(area.width.saturating_sub(2)).max(36);
+    let height = 20.min(area.height.saturating_sub(2)).max(10);
+    let rect = centered_rect(area, width, height);
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(format!(" Quick Guide · card {}/{} ", index + 1, total))
+        .title_alignment(Alignment::Center)
+        .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+        .border_style(Style::default().fg(ACCENT))
+        .style(Style::default().bg(BG_MODAL));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let [body_area, footer_area] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+    let mut lines: Vec<Line> = vec![
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("  {}", step.title),
+            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            format!("  {}", step.summary),
+            Style::default().fg(TEXT),
+        )),
+        Line::from(""),
+    ];
+    for detail in step.details {
+        lines.push(Line::from(vec![
+            Span::styled("  • ", Style::default().fg(ACCENT)),
+            Span::styled((*detail).to_string(), Style::default().fg(TEXT)),
+        ]));
+        lines.push(Line::from(""));
+    }
+    // Card progress dots.
+    let dots: Vec<Span> = (0..total)
+        .map(|i| {
+            if i == index {
+                Span::styled("● ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+            } else {
+                Span::styled("○ ", Style::default().fg(DIM))
+            }
+        })
+        .collect();
+    lines.push(Line::from({
+        let mut spans = vec![Span::raw("  ")];
+        spans.extend(dots);
+        spans
+    }));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(Block::new().padding(ratatui::widgets::Padding::uniform(1))),
+        body_area,
+    );
+    let next_label = if index + 1 >= total {
+        "Enter finish"
+    } else {
+        "Enter/→ next"
+    };
+    let footer = vec![
+        Line::from(vec![
+            Span::styled(
+                format!("   {next_label}"),
+                Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   ·   ← back   ·   Esc skip & close", Style::default().fg(DIM)),
+        ]),
+        Line::from(Span::styled(
+            "   Reopen this Quick Guide anytime with ?",
+            Style::default().fg(DIM),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(footer), footer_area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use almari::model::UpdateInfo;
+
+    fn line_text(line: &Line<'_>) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
+    }
+
+    fn lines_text(lines: &[Line<'_>]) -> String {
+        lines.iter().map(line_text).collect::<Vec<_>>().join("\n")
+    }
+
+    fn sample_app() -> InstalledApp {
+        let mut app = InstalledApp::new(SourceKind::Flatpak, "org.example.App", "Example App")
+            .with_app_type(AppType::Gui)
+            .with_version("1.0.0")
+            .with_size("42.0 MB")
+            .with_install_date("2026-01-02")
+            .with_uninstall(vec![
+                "flatpak".to_string(),
+                "uninstall".to_string(),
+                "-y".to_string(),
+                "org.example.App".to_string(),
+            ]);
+        app.update_info = Some(UpdateInfo {
+            current_version: "1.0.0".to_string(),
+            available_version: "1.1.0".to_string(),
+            update_cmd: vec![
+                "flatpak".to_string(),
+                "update".to_string(),
+                "-y".to_string(),
+                "org.example.App".to_string(),
+            ],
+            dry_run_cmd: None,
+            requires_elevation: false,
+            is_userspace: true,
+        });
+        app
+    }
+
+    #[test]
+    fn chip_filters_cover_updates_pinned_and_broken() {
+        let mut app = sample_app();
+        assert!(Chip::Updates.matches(&app, &[]));
+        assert!(!Chip::Pinned.matches(&app, &[]));
+        assert!(Chip::Pinned.matches(&app, &[app.uid.clone()]));
+        assert!(!Chip::Broken.matches(&app, &[]));
+
+        app.is_broken = true;
+        app.broken_reason = Some("Broken symlink".to_string());
+        assert!(Chip::Broken.matches(&app, &[]));
+
+        let mut hidden = InstalledApp::new(SourceKind::Dnf, "libfoo", "libfoo");
+        hidden.is_other = true;
+        hidden.update_info = app.update_info.clone();
+        assert!(!Chip::Updates.matches(&hidden, &[]));
+        assert!(Chip::Other.matches(&hidden, &[]));
+        assert!(!Chip::Broken.matches(&hidden, &[]));
+        hidden.is_broken = true;
+        assert!(Chip::Broken.matches(&hidden, &[]));
+    }
+
+    #[test]
+    fn sort_cycle_matches_name_size_date_source() {
+        let mut key = SortKey::Name;
+        let mut seen = vec![key];
+        for _ in 0..4 {
+            key = key.next();
+            seen.push(key);
+        }
+        assert_eq!(
+            seen,
+            vec![
+                SortKey::Name,
+                SortKey::Size,
+                SortKey::Date,
+                SortKey::Source,
+                SortKey::Name
+            ]
+        );
+    }
+
+    #[test]
+    fn detail_lines_show_v020_metadata_and_update() {
+        let mut app = sample_app();
+        app.distrobox_container = Some("demo-box".to_string());
+        app.broken_reason = Some("Target executable not found: /opt/missing".to_string());
+        app.is_broken = true;
+        let temp = std::env::temp_dir().join(format!("almari-tui-test-{}", std::process::id()));
+        std::fs::create_dir_all(&temp).unwrap();
+        app.data_paths.push(temp.clone());
+
+        let text = lines_text(&detail_lines(&app, true));
+        assert!(text.contains("Install date"));
+        assert!(text.contains("2026-01-02"));
+        assert!(text.contains("Distrobox · demo-box"));
+        assert!(text.contains("↑ 1.0.0 → 1.1.0"));
+        assert!(text.contains("flatpak update -y org.example.App"));
+        assert!(text.contains("Pinned"));
+        assert!(text.contains("Target executable not found: /opt/missing"));
+        assert!(text.contains(&temp.display().to_string()));
+        assert!(text.contains("42.0 MB"));
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn update_plan_lines_include_command_and_arch_warning() {
+        let app = InstalledApp::new(SourceKind::Pacman, "firefox", "Firefox")
+            .with_version("133.0-1");
+        let mut app = app;
+        app.update_info = Some(UpdateInfo {
+            current_version: "133.0-1".to_string(),
+            available_version: "134.0-1".to_string(),
+            update_cmd: vec![
+                "pkexec".to_string(),
+                "pacman".to_string(),
+                "-S".to_string(),
+                "--needed".to_string(),
+                "--noconfirm".to_string(),
+                "firefox".to_string(),
+            ],
+            dry_run_cmd: None,
+            requires_elevation: true,
+            is_userspace: false,
+        });
+        let config = AlmariConfig::default();
+        let plan = build_update_plan(&app, &config);
+        assert!(plan.can_update);
+        let text = lines_text(&update_plan_lines(&plan));
+        assert!(text.contains("133.0-1 → 134.0-1"));
+        assert!(text.contains("pkexec pacman -S --needed --noconfirm firefox"));
+        assert!(text.contains("partial upgrades"));
+        assert!(text.contains("Update All (`pacman -Syu`)"));
+    }
+
+    #[test]
+    fn pick_data_path_prefers_existing_paths() {
+        let temp = std::env::temp_dir().join(format!(
+            "almari-tui-data-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&temp).unwrap();
+        let mut app = InstalledApp::new(SourceKind::LocalBin, "unique-test-app", "Unique Test App");
+        app.data_paths.push(temp.clone());
+        assert_eq!(pick_data_path(&app), Some(temp.clone()));
+        let missing = InstalledApp::new(SourceKind::Dnf, "almari-no-such-pkg-xyz", "Nope");
+        assert_eq!(pick_data_path(&missing), None);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
 }

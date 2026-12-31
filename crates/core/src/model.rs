@@ -284,6 +284,70 @@ pub struct InstalledApp {
     /// filter and the CLI hides them unless `--all` is passed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_other: bool,
+    /// ISO-8601 installation date/timestamp when the provider reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_date: Option<String>,
+    /// Available update metadata, populated by update checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_info: Option<UpdateInfo>,
+    /// Existing user config/data/cache directories associated with the app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_paths: Vec<PathBuf>,
+    /// True for orphaned `.desktop` files or broken symlinks in `~/.local/bin`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_broken: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_reason: Option<String>,
+    /// Parent Distrobox container for exported apps and CLI wrappers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distrobox_container: Option<String>,
+}
+
+/// Information about an available update for one application.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub available_version: String,
+    /// Exact argv for updating this application. Never shell-interpolated.
+    pub update_cmd: Vec<String>,
+    /// Optional argv that simulates the update (read-only preview).
+    pub dry_run_cmd: Option<Vec<String>>,
+    pub requires_elevation: bool,
+    pub is_userspace: bool,
+}
+
+impl UpdateInfo {
+    pub fn update_display(&self) -> Option<String> {
+        if self.update_cmd.is_empty() {
+            None
+        } else {
+            Some(shell_join(&self.update_cmd))
+        }
+    }
+
+    pub fn dry_run_display(&self) -> Option<String> {
+        self.dry_run_cmd.as_ref().map(|argv| shell_join(argv))
+    }
+}
+
+/// Preview of the full impact of uninstalling an application.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallImpact {
+    pub target_uid: String,
+    pub command: Vec<String>,
+    /// Reverse dependencies / orphans removed alongside the target.
+    pub additional_packages_removed: Vec<String>,
+    /// Detected user config/data/cache directories (never deleted unless the
+    /// caller explicitly opts in).
+    pub leftover_data_paths: Vec<PathBuf>,
+    pub warnings: Vec<String>,
+    pub requires_typed_confirmation: bool,
+}
+
+impl UninstallImpact {
+    pub fn command_display(&self) -> String {
+        shell_join(&self.command)
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -314,6 +378,12 @@ impl InstalledApp {
             uninstall_cmd: Vec::new(),
             dry_run_cmd: None,
             is_other: false,
+            install_date: None,
+            update_info: None,
+            data_paths: Vec::new(),
+            is_broken: false,
+            broken_reason: None,
+            distrobox_container: None,
         }
     }
 
@@ -443,6 +513,104 @@ impl InstalledApp {
         self
     }
 
+    pub fn with_install_date(mut self, date: impl Into<String>) -> Self {
+        let date = date.into();
+        if !date.trim().is_empty() {
+            self.install_date = Some(date);
+        }
+        self
+    }
+
+    pub fn with_optional_install_date(mut self, date: Option<String>) -> Self {
+        if let Some(d) = date {
+            self = self.with_install_date(d);
+        }
+        self
+    }
+
+    pub fn with_update_info(mut self, info: UpdateInfo) -> Self {
+        self.update_info = Some(info);
+        self
+    }
+
+    pub fn with_optional_update_info(mut self, info: Option<UpdateInfo>) -> Self {
+        self.update_info = info;
+        self
+    }
+
+    pub fn with_data_paths(mut self, paths: Vec<PathBuf>) -> Self {
+        self.data_paths = paths;
+        self
+    }
+
+    pub fn with_broken(mut self, reason: impl Into<String>) -> Self {
+        self.is_broken = true;
+        self.broken_reason = Some(reason.into());
+        self
+    }
+
+    pub fn with_distrobox_container(mut self, container: impl Into<String>) -> Self {
+        let container = container.into();
+        if !container.trim().is_empty() {
+            self.distrobox_container = Some(container);
+        }
+        self
+    }
+
+    pub fn with_optional_distrobox_container(mut self, container: Option<String>) -> Self {
+        if let Some(c) = container {
+            self = self.with_distrobox_container(c);
+        }
+        self
+    }
+
+    pub fn has_update(&self) -> bool {
+        self.update_info.is_some()
+    }
+
+    pub fn update_available(&self) -> Option<&UpdateInfo> {
+        self.update_info.as_ref()
+    }
+
+    /// Flatpak installation scope flags (`--user`, `--system` or
+    /// `--installation=<name>`) derived from the scoped UID and origin.
+    pub fn flatpak_scope_args(&self) -> Vec<String> {
+        if self.primary_source() != SourceKind::Flatpak {
+            return Vec::new();
+        }
+        let id_part = self.uid.strip_prefix("flatpak:").unwrap_or(&self.uid);
+        if let Some((_, scope)) = id_part.split_once('@') {
+            let scope = scope.split('#').next().unwrap_or(scope).to_ascii_lowercase();
+            return match scope.as_str() {
+                "user" => vec!["--user".to_string()],
+                "system" => vec!["--system".to_string()],
+                other => vec![format!("--installation={other}")],
+            };
+        }
+        if let Some(detail) = &self.origin_detail {
+            if detail.ends_with("(user)") {
+                return vec!["--user".to_string()];
+            }
+        }
+        vec!["--system".to_string()]
+    }
+
+    /// True when this application lives in a user-space scope that can be
+    /// updated without system elevation.
+    pub fn is_userspace(&self) -> bool {
+        match self.primary_source() {
+            SourceKind::Flatpak => self.flatpak_scope_args().iter().any(|a| a == "--user"),
+            SourceKind::Homebrew | SourceKind::Cargo | SourceKind::Pipx | SourceKind::Npm => true,
+            SourceKind::Distrobox | SourceKind::AppImage | SourceKind::LocalBin => true,
+            _ => false,
+        }
+    }
+
+    /// Parsed installed size in bytes, when the provider reported a size.
+    pub fn size_bytes(&self) -> Option<u64> {
+        self.size.as_deref().and_then(size_to_bytes)
+    }
+
     pub fn add_source(&mut self, source: SourceKind) {
         if !self.sources.contains(&source) {
             self.sources.push(source);
@@ -466,6 +634,53 @@ impl InstalledApp {
     pub fn dry_run_display(&self) -> Option<String> {
         self.dry_run_cmd.as_ref().map(|argv| shell_join(argv))
     }
+}
+
+/// Parse a human-readable size such as `149.8 MB`, `512 KiB` or `1.2 GB`
+/// into bytes. Both decimal (kB/MB/GB) and binary (KiB/MiB/GiB) units are
+/// supported; bare numbers are treated as bytes.
+pub fn size_to_bytes(size: &str) -> Option<u64> {
+    let text = size.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut numeric = String::new();
+    let mut rest_start = None;
+    for (index, ch) in text.char_indices() {
+        if ch.is_ascii_digit() || ch == '.' {
+            numeric.push(ch);
+        } else if ch == ',' {
+            continue;
+        } else if ch.is_whitespace() && !numeric.is_empty() {
+            rest_start = Some(index + ch.len_utf8());
+            break;
+        } else if numeric.is_empty() {
+            return None;
+        } else {
+            rest_start = Some(index);
+            break;
+        }
+    }
+    let value: f64 = numeric.parse().ok()?;
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let unit = rest_start
+        .map(|i| text[i..].trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let multiplier: f64 = match unit.as_str() {
+        "" | "b" | "byte" | "bytes" => 1.0,
+        "k" | "kb" | "kilobyte" | "kilobytes" => 1_000.0,
+        "m" | "mb" | "megabyte" | "megabytes" => 1_000_000.0,
+        "g" | "gb" | "gigabyte" | "gigabytes" => 1_000_000_000.0,
+        "t" | "tb" | "terabyte" | "terabytes" => 1_000_000_000_000.0,
+        "kib" => 1024.0,
+        "mib" => 1024.0 * 1024.0,
+        "gib" => 1024.0 * 1024.0 * 1024.0,
+        "tib" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    Some((value * multiplier).round() as u64)
 }
 
 /// Quote an argv for display so copy/paste into a shell is safe. We never use
@@ -516,9 +731,29 @@ pub struct UninstallPlan {
     pub typed_confirmation: Option<String>,
     pub can_uninstall: bool,
     pub blocked_reason: Option<String>,
+    /// Structured impact preview (reverse dependencies, leftover data paths,
+    /// warnings and typed-confirmation requirement).
+    #[serde(default)]
+    pub impact: UninstallImpact,
 }
 
 impl UninstallPlan {
+    /// Human-readable shell rendering of the additional packages removed.
+    pub fn additional_packages_removed(&self) -> Vec<String> {
+        if !self.impact.additional_packages_removed.is_empty() {
+            return self.impact.additional_packages_removed.clone();
+        }
+        self.would_remove
+            .iter()
+            .filter(|name| !name.eq_ignore_ascii_case(&self.id))
+            .cloned()
+            .collect()
+    }
+
+    pub fn leftover_data_paths(&self) -> &[PathBuf] {
+        &self.impact.leftover_data_paths
+    }
+
     pub fn shell_command(&self) -> String {
         shell_join(&self.argv)
     }
@@ -543,6 +778,11 @@ pub struct UninstallResult {
     pub verified_removed: Option<bool>,
     pub verification_note: Option<String>,
     pub cancelled: bool,
+    /// Leftover user data paths that were trashed when `--purge-data` was set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purged_paths: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_note: Option<String>,
 }
 
 impl UninstallResult {
@@ -647,5 +887,83 @@ mod tests {
         let other = app.with_other(true);
         let json = serde_json::to_string(&other).unwrap();
         assert!(json.contains("\"is_other\":true"));
+    }
+
+    #[test]
+    fn new_fields_roundtrip_and_old_json_deserializes_with_defaults() {
+        let old_json = r#"{
+            "uid":"dnf:bat","name":"bat","id":"bat","sources":["dnf"],
+            "app_type":"cli","version":"0.26.1","description":null,"size":null,
+            "exec_path":null,"desktop_file":null,"icon_name":null,
+            "origin_detail":null,"uninstall_cmd":[],"dry_run_cmd":null
+        }"#;
+        let old: InstalledApp = serde_json::from_str(old_json).unwrap();
+        assert_eq!(old.uid, "dnf:bat");
+        assert!(old.update_info.is_none());
+        assert!(old.data_paths.is_empty());
+        assert!(!old.is_broken);
+        assert!(old.distrobox_container.is_none());
+
+        let info = UpdateInfo {
+            current_version: "0.26.1".into(),
+            available_version: "0.27.0".into(),
+            update_cmd: vec!["pkexec".into(), "dnf".into(), "upgrade".into(), "-y".into(), "bat".into()],
+            dry_run_cmd: Some(vec!["dnf".into(), "upgrade".into(), "--assumeno".into(), "bat".into()]),
+            requires_elevation: true,
+            is_userspace: false,
+        };
+        let app = InstalledApp::new(SourceKind::Dnf, "bat", "bat")
+            .with_install_date("2026-12-31")
+            .with_update_info(info.clone())
+            .with_data_paths(vec![PathBuf::from("/home/u/.config/bat")])
+            .with_broken("Target executable not found: /missing")
+            .with_distrobox_container("dev-box");
+        let json = serde_json::to_string(&app).unwrap();
+        let back: InstalledApp = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, app);
+        assert!(back.has_update());
+        assert_eq!(back.update_info.as_ref().unwrap(), &info);
+        assert!(back.is_broken);
+        assert_eq!(back.broken_reason.as_deref(), Some("Target executable not found: /missing"));
+        assert_eq!(back.distrobox_container.as_deref(), Some("dev-box"));
+        assert_eq!(back.install_date.as_deref(), Some("2026-12-31"));
+    }
+
+    #[test]
+    fn size_to_bytes_handles_decimal_and_binary_units() {
+        assert_eq!(size_to_bytes("123"), Some(123));
+        assert_eq!(size_to_bytes("1.5 kB"), Some(1500));
+        assert_eq!(size_to_bytes("149.8 MB"), Some(149_800_000));
+        assert_eq!(size_to_bytes("2 GiB"), Some(2 * 1024 * 1024 * 1024));
+        assert_eq!(size_to_bytes("512 KiB"), Some(512 * 1024));
+        assert_eq!(size_to_bytes("not a size"), None);
+        assert_eq!(size_to_bytes(""), None);
+        let app = InstalledApp::new(SourceKind::Flatpak, "org.example.App", "App").with_size("149.8 MB");
+        assert_eq!(app.size_bytes(), Some(149_800_000));
+    }
+
+    #[test]
+    fn update_info_and_uninstall_impact_helpers() {
+        let info = UpdateInfo {
+            current_version: "1.0".into(),
+            available_version: "1.2".into(),
+            update_cmd: vec!["pkexec".into(), "dnf".into(), "upgrade".into(), "-y".into(), "bat".into()],
+            dry_run_cmd: None,
+            requires_elevation: true,
+            is_userspace: false,
+        };
+        assert_eq!(info.update_display().as_deref(), Some("pkexec dnf upgrade -y bat"));
+        let impact = UninstallImpact {
+            target_uid: "dnf:bat".into(),
+            command: vec!["pkexec".into(), "dnf".into(), "remove".into(), "-y".into(), "bat".into()],
+            additional_packages_removed: vec!["libfoo".into()],
+            leftover_data_paths: vec![PathBuf::from("/home/u/.config/bat")],
+            warnings: vec!["warn".into()],
+            requires_typed_confirmation: false,
+        };
+        assert_eq!(impact.command_display(), "pkexec dnf remove -y bat");
+        let json = serde_json::to_value(&impact).unwrap();
+        assert_eq!(json["additional_packages_removed"][0], "libfoo");
+        assert_eq!(json["leftover_data_paths"][0], "/home/u/.config/bat");
     }
 }

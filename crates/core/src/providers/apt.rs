@@ -1,8 +1,10 @@
 //! APT / dpkg provider (Debian, Ubuntu, Mint, Pop!_OS, ...).
 
-use super::{run, run_checked, AppSource, ProviderError};
+use super::{run, run_checked, run_update_check, AppSource, ProviderError};
 use crate::exec::{argv, CommandRunner, SystemRunner};
-use crate::model::{AppType, InstalledApp, SourceKind};
+use crate::model::{AppType, InstalledApp, SourceKind, UpdateInfo};
+use crate::update::make_update_info;
+use std::collections::HashMap;
 use flate2::read::GzDecoder;
 use std::collections::HashSet;
 use std::fs::File;
@@ -70,6 +72,64 @@ impl AppSource for AptProvider {
         // still returning valid rows for the rest.
         Ok(parse_dpkg_query(&output.stdout))
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        let command = argv("apt", &["list", "--upgradable"]);
+        match run_update_check(self.runner.as_ref(), "apt", &command) {
+            Ok(output) => {
+                if output.success || !output.stdout.trim().is_empty() {
+                    Ok(parse_apt_upgradable(&output.stdout))
+                } else if output.stderr.trim().is_empty() {
+                    Ok(HashMap::new())
+                } else {
+                    Err(ProviderError::command("apt", &output))
+                }
+            }
+            Err(err) if err.is_missing_program() => Ok(HashMap::new()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Parse `apt list --upgradable` rows:
+///
+/// ```text
+/// firefox/noble-updates 129.0+build1-0ubuntu1 amd64 [upgradable from: 128.0+build1-0ubuntu1]
+/// ```
+pub fn parse_apt_upgradable(output: &str) -> HashMap<String, UpdateInfo> {
+    let mut updates = HashMap::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with("Listing")
+            || line.starts_with("WARNING")
+            || line.starts_with("NOTE")
+        {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 2 {
+            continue;
+        }
+        let Some(name) = tokens[0].split('/').next() else {
+            continue;
+        };
+        if name.is_empty() || name.contains(char::is_whitespace) || name.starts_with('-') {
+            continue;
+        }
+        let available = tokens[1];
+        let current = line
+            .find("upgradable from:")
+            .map(|pos| {
+                let rest = line[pos + "upgradable from:".len()..].trim();
+                rest.trim_end_matches(']').trim()
+            })
+            .unwrap_or("");
+        if let Some(info) = make_update_info(SourceKind::Apt, name, current, available, &[]) {
+            updates.insert(name.to_string(), info);
+        }
+    }
+    updates
 }
 
 /// Parse the newline-separated package names printed by `apt-mark showmanual`.
@@ -254,6 +314,23 @@ mod tests {
             apps[0].uninstall_cmd,
             vec!["pkexec", "apt-get", "remove", "-y", "firefox"]
         );
+    }
+
+    #[test]
+    fn parses_upgradable_rows_with_current_and_available_versions() {
+        let fixture = include_str!("../../tests/fixtures/apt_upgradable.txt");
+        let updates = parse_apt_upgradable(fixture);
+        let firefox = updates.get("firefox").expect("firefox update");
+        assert_eq!(firefox.current_version, "128.0+build1-0ubuntu1");
+        assert_eq!(firefox.available_version, "129.0+build1-0ubuntu1");
+        assert_eq!(
+            firefox.update_cmd,
+            vec!["pkexec", "apt-get", "install", "--only-upgrade", "-y", "firefox"]
+        );
+        let curl = updates.get("curl").expect("curl update");
+        assert_eq!(curl.current_version, "8.5.0-2ubuntu10.1");
+        assert_eq!(curl.available_version, "8.5.0-2ubuntu10.6");
+        assert_eq!(updates.len(), 2);
     }
 
     #[test]

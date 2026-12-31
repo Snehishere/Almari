@@ -573,6 +573,83 @@ fn resolve_command_path(command: &str) -> Option<String> {
     Some(canonical.to_string_lossy().into_owned())
 }
 
+/// Extract the primary executable token from an `Exec=` argv, stripping a
+/// leading `env [flags] VAR=value ...` wrapper when present.
+fn primary_exec_command(argv: &[String]) -> Option<String> {
+    let mut index = 0;
+    if argv
+        .first()
+        .map(|p| Path::new(p).file_name().and_then(|s| s.to_str()) == Some("env"))
+        .unwrap_or(false)
+    {
+        index += 1;
+        while index < argv.len() {
+            let token = &argv[index];
+            if token == "-u" || token == "-C" || token == "-S" {
+                index += 2;
+            } else if token.starts_with('-') || token.contains('=') {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    argv.get(index).cloned()
+}
+
+/// Check whether a desktop entry is orphaned: its `Exec=` target is an
+/// absolute path that no longer exists, or a command not found in `$PATH`
+/// (or its `TryExec=` program is missing).
+///
+/// Wrapper commands (`flatpak`, `snap`, `distrobox*`, shells) are never
+/// flagged because the launched application lives in another provider.
+pub fn orphaned_desktop_reason(entry: &DesktopEntry) -> Option<String> {
+    if let Some(try_exec) = entry
+        .try_exec
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if resolve_command_path(try_exec).is_none() {
+            return Some(format!("Target executable not found: {try_exec}"));
+        }
+    }
+    let argv: Vec<String> = if !entry.exec_argv.is_empty() {
+        entry.exec_argv.clone()
+    } else {
+        entry
+            .exec
+            .as_deref()
+            .map(parse_exec_argv)
+            .unwrap_or_default()
+    };
+    let command = primary_exec_command(&argv)?;
+    let base = Path::new(&command)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if base == "flatpak"
+        || base == "snap"
+        || base.starts_with("distrobox")
+        || matches!(base.as_str(), "sh" | "bash" | "dash" | "zsh" | "fish" | "env")
+    {
+        return None;
+    }
+    if command.contains('/') {
+        if !is_executable_file(Path::new(&command)) {
+            return Some(format!("Target executable not found: {command}"));
+        }
+    } else if find_in_path(&command).is_none() {
+        return Some(format!("Target executable not found: {command}"));
+    }
+    None
+}
+
+/// True when the entry is a broken/orphaned launcher.
+pub fn is_orphaned_desktop_entry(entry: &DesktopEntry) -> bool {
+    orphaned_desktop_reason(entry).is_some()
+}
+
 /// Scan XDG application directories for visible desktop entries.
 ///
 /// Entries are deduplicated by desktop file ID (basename), with earlier
@@ -755,6 +832,78 @@ fn preferred_themes() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn orphaned_desktop_detection_flags_missing_absolute_and_path_commands() {
+        let missing_abs = parse_desktop_file(
+            Path::new("/tmp/gone.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Gone\nExec=/nonexistent/path/Gone.AppImage %U\n",
+        )
+        .unwrap();
+        assert_eq!(
+            orphaned_desktop_reason(&missing_abs).as_deref(),
+            Some("Target executable not found: /nonexistent/path/Gone.AppImage")
+        );
+        let missing_cmd = parse_desktop_file(
+            Path::new("/tmp/missing-cmd.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Missing\nExec=almari-definitely-missing-cmd --flag\n",
+        )
+        .unwrap();
+        assert!(orphaned_desktop_reason(&missing_cmd)
+            .as_deref()
+            .unwrap()
+            .starts_with("Target executable not found:"));
+
+        // Existing executable resolves and is not broken.
+        let real = std::env::temp_dir().join(format!("almari-desktop-real-{}", std::process::id()));
+        std::fs::write(&real, b"#!/bin/sh\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let healthy = parse_desktop_file(
+            Path::new("/tmp/healthy.desktop"),
+            &format!(
+                "[Desktop Entry]\nType=Application\nName=Healthy\nExec={} %u\n",
+                real.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(orphaned_desktop_reason(&healthy), None);
+        // Wrappers owned by other providers are never flagged.
+        let flatpak = parse_desktop_file(
+            Path::new("/tmp/flatpak.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Foo\nExec=/usr/bin/flatpak run org.example.Foo\n",
+        )
+        .unwrap();
+        assert_eq!(orphaned_desktop_reason(&flatpak), None);
+        let shell = parse_desktop_file(
+            Path::new("/tmp/shell.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Shell\nExec=sh -c 'echo hi'\n",
+        )
+        .unwrap();
+        assert_eq!(orphaned_desktop_reason(&shell), None);
+        // Missing TryExec is also flagged even if Exec resolves.
+        let bad_try = parse_desktop_file(
+            Path::new("/tmp/try.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Try\nExec=/bin/true\nTryExec=/nonexistent/tryexec\n",
+        )
+        .unwrap();
+        assert_eq!(
+            orphaned_desktop_reason(&bad_try).as_deref(),
+            Some("Target executable not found: /nonexistent/tryexec")
+        );
+        let env_wrapped = parse_desktop_file(
+            Path::new("/tmp/env.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Env\nExec=env FOO=bar /nonexistent/app\n",
+        )
+        .unwrap();
+        assert_eq!(
+            orphaned_desktop_reason(&env_wrapped).as_deref(),
+            Some("Target executable not found: /nonexistent/app")
+        );
+        let _ = std::fs::remove_file(&real);
+    }
 
     #[test]
     fn parses_basic_entry_and_unescapes() {

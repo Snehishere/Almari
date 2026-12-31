@@ -1,0 +1,7 @@
+Loading repository data...
+Reading installed packages...
+
+S | Repository | Name    | Current Version | Available Version | Arch
+--+------------+---------+-----------------+-------------------+-------
+v | repo-oss   | firefox | 128.0-1         | 129.0-1           | x86_64
+v | repo-oss   | curl    | 8.5.0-1         | 8.5.0-2           | x86_64

@@ -100,7 +100,30 @@ pub fn scan_local_bin(dir: &Path) -> Vec<InstalledApp> {
         else {
             continue;
         };
-        if file_name.starts_with('.') || has_appimage_extension(&path) {
+        if file_name.starts_with('.') {
+            continue;
+        }
+        // Broken symlink detection: `path.exists()` follows symlinks and is
+        // false for a dangling link, while `symlink_metadata` sees the link.
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() && !path.exists() {
+                let target = std::fs::read_link(&path).ok();
+                let description = match &target {
+                    Some(target) => format!("Broken symlink pointing to {}", target.display()),
+                    None => "Broken symlink".to_string(),
+                };
+                let app = InstalledApp::new(SourceKind::LocalBin, &file_name, &file_name)
+                    .with_app_type(AppType::Cli)
+                    .with_description(description)
+                    .with_exec_path(path.to_string_lossy().into_owned())
+                    .with_origin("~/.local/bin (broken symlink)")
+                    .with_broken("Broken symlink")
+                    .with_uninstall(trash_argv(&[path.to_string_lossy().into_owned()]));
+                apps.push(app);
+                continue;
+            }
+        }
+        if has_appimage_extension(&path) {
             continue;
         }
         // `is_executable_file` follows symlinks, so dangling links and
@@ -204,6 +227,36 @@ mod tests {
         // Uninstall trashes the entry itself (the path in ~/.local/bin).
         assert!(app.uninstall_cmd.contains(&bin.join("mytool").to_string_lossy().into_owned()));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn flags_broken_symlinks_with_trash_cleanup() {
+        let root = unique_temp_dir("broken");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        write_exec(&bin.join("goodtool"), b"#!/bin/sh\necho ok\n");
+        let broken = bin.join("gonetool");
+        std::os::unix::fs::symlink(root.join("missing-target"), &broken).unwrap();
+        // A symlink to an existing directory is not broken (and not listed
+        // as an executable).
+        std::os::unix::fs::symlink(root.join("bin"), bin.join("dirlink")).unwrap();
+
+        let mut apps = scan_local_bin(&bin);
+        apps.sort_by(|a, b| a.id.cmp(&b.id));
+        let ids: Vec<&str> = apps.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, vec!["gonetool", "goodtool"]);
+        let gone = apps.iter().find(|a| a.id == "gonetool").unwrap();
+        assert!(gone.is_broken);
+        assert_eq!(gone.broken_reason.as_deref(), Some("Broken symlink"));
+        assert_eq!(gone.uid, "localbin:gonetool");
+        assert!(gone.description.as_deref().unwrap().contains("missing-target"));
+        assert!(gone.can_uninstall());
+        assert!(!gone.uninstall_cmd.iter().any(|arg| arg == "pkexec"));
+        assert!(gone.uninstall_cmd.iter().any(|arg| arg == &broken.to_string_lossy().into_owned()));
+
+        let good = apps.iter().find(|a| a.id == "goodtool").unwrap();
+        assert!(!good.is_broken);
         let _ = std::fs::remove_dir_all(&root);
     }
 

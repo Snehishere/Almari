@@ -1,8 +1,9 @@
 class Almari < Formula
   desc "Inspect and safely uninstall applications from every Linux package source"
   homepage "https://github.com/Snehishere/Almari"
-  url "https://github.com/Snehishere/Almari/archive/refs/tags/v0.1.0.tar.gz"
-  sha256 "3c1814a990d17e8201cd6e8d69d5f8358f7a87ddce8cf7185e61801b274234fc"
+  url "https://github.com/Snehishere/Almari/archive/refs/tags/v0.2.0.tar.gz"
+  # Replace with the SHA-256 of the v0.2.0 tag source archive once published.
+  sha256 "SKIP"
   license "MIT"
   head "https://github.com/Snehishere/Almari.git", branch: "main"
 

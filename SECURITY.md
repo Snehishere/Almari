@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| Latest `0.1.x` release | :white_check_mark: |
+| Latest `0.2.x` release | :white_check_mark: |
 | Older releases and unreleased snapshots | :x: |
 
 Security fixes are provided for the latest published release on `main`. Please make
@@ -40,7 +40,8 @@ Use GitHub's private vulnerability reporting:
 **In scope**
 
 - The core engine (`crates/core`), including provider discovery, `.desktop` parsing,
-  deduplication, cache handling, uninstall planning, and post-removal verification.
+  deduplication, cache handling, uninstall planning, post-removal verification, update
+  planning/execution, the self-updater, snapshots and export.
 - The CLI (`almari`), TUI (`almari-tui`), and GUI (`almari-gui`).
 - `install.sh`, `uninstall.sh`, packaging recipes, and release artifacts.
 
@@ -59,12 +60,26 @@ Use GitHub's private vulnerability reporting:
 Almari performs destructive operations, so safety is part of the design:
 
 - Uninstall commands are executed directly as `argv` vectors — no shell is involved.
-- Privilege escalation through `pkexec` is limited to the single system uninstall
-  command (native package managers and Snap); discovery and verification never run
-  elevated.
+- Privilege escalation through `pkexec` is limited to the single system uninstall or
+  update command (native package managers and Snap); discovery, update checks and
+  verification never run elevated.
 - Every removal requires an explicit confirmation after a dry-run preview (or an
   explicit warning when a provider offers no dry-run simulation). Protected system
   components additionally require typing the exact package ID.
+- Update checks are read-only queries of each provider's "what is upgradable" view
+  with a strict timeout; nothing is installed by a check.
+- Update commands follow the same argv/pkexec rules as uninstalls. On Arch Linux,
+  batch updates always run a full `pacman -Syu` — Almari never performs partial
+  upgrades (`pacman -Sy <pkg>`) — and single-package updates warn about partial
+  upgrade risk.
+- The self-updater queries the GitHub latest-release API with a short timeout and a
+  `almari/<version>` user agent, verifies the archive against the SHA-256 checksum
+  published in the release `SHA256SUMS` asset before extracting anything, and only
+  swaps binaries for user-space installs; for package-manager installs it prints the
+  exact native upgrade command instead.
+- Leftover user data/config directories are detected but never deleted by default.
+  Cleanup is opt-in per action, prefers moving files to the XDG Trash, and warns
+  before any permanent deletion fallback.
 - Discovery is read-only, and every subprocess is timeout-bounded.
 - Release artifacts are built from tagged commits by the release workflow in
   `.github/workflows/release.yml`.

@@ -10,16 +10,35 @@ mod style;
 mod view;
 
 use adw::prelude::*;
+use almari::changelog::{current_version, latest_release, release_for, whats_new_title};
+use almari::config::{load_config, save_config, AlmariConfig};
+use almari::data_paths::detect_leftover_paths;
 use almari::exec::SystemRunner;
-use almari::filter::fuzzy_score_app;
-use almari::model::{AppType, InstalledApp, SourceKind, UninstallPlan, UninstallResult};
+use almari::export::{export_inventory, write_export, ExportFormat};
+use almari::filter::{fuzzy_score_app, SortKey};
+use almari::guide::GUIDE_STEPS;
+use almari::model::{
+    shell_join, AppType, InstalledApp, SourceKind, UninstallPlan, UninstallResult,
+};
 use almari::providers::ProviderReport;
-use almari::{build_uninstall_plan, execute_uninstall};
+use almari::self_update::{apply_self_update, check_self_update, should_auto_apply, SelfUpdateStatus};
+use almari::snapshot::{
+    diff_snapshot_against_current, format_diff, maybe_auto_snapshot, resolve_snapshot,
+    save_snapshot,
+};
+use almari::state::{load_state, now_unix, save_state, AlmariState};
+use almari::uninstall::{build_uninstall_plan, execute_uninstall_with_options};
+use almari::update::{
+    auto_update_plan, build_update_all_plan, build_update_plan, check_all_updates,
+    execute_update, execute_update_all, UpdateAllPlan,
+};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -37,6 +56,9 @@ const PROJECT_URL: &str = "https://github.com/Snehishere/Almari";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FilterMode {
     All,
+    Updates,
+    Pinned,
+    Broken,
     Gui,
     Cli,
     Hybrid,
@@ -48,6 +70,9 @@ pub enum FilterMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskKind {
     Scan,
+    CheckUpdates,
+    Update { #[allow(dead_code)] uid: String },
+    UpdateAll,
     Plan { #[allow(dead_code)] uid: String },
     Uninstall { #[allow(dead_code)] uid: String },
 }
@@ -64,6 +89,11 @@ struct AppState {
     task: Option<TaskKind>,
     loaded_once: bool,
     scanned_at: Option<String>,
+    config: AlmariConfig,
+    persisted: AlmariState,
+    sort: SortKey,
+    self_update: Option<SelfUpdateStatus>,
+    last_auto_update: Option<std::time::Instant>,
 }
 
 impl AppState {
@@ -80,8 +110,24 @@ impl AppState {
             task: None,
             loaded_once: false,
             scanned_at: None,
+            config: load_config(),
+            persisted: load_state(),
+            sort: SortKey::Name,
+            self_update: None,
+            last_auto_update: None,
         }
     }
+}
+
+fn rebuild_uid_index(state: &mut AppState) {
+    state.uid_index.clear();
+    let index: Vec<(String, usize)> = state
+        .apps
+        .iter()
+        .enumerate()
+        .map(|(i, app)| (app.uid.clone(), i))
+        .collect();
+    state.uid_index.extend(index);
 }
 
 struct Ui {
@@ -97,13 +143,16 @@ struct Ui {
     search_toggle: gtk::ToggleButton,
     refresh_button: gtk::Button,
     refresh_stack: gtk::Stack,
+    check_updates_button: gtk::Button,
+    update_all_button: gtk::Button,
+    banner: adw::Banner,
     content_stack: gtk::Stack,
     list_stack: gtk::Stack,
     list_view: gtk::ListView,
     list_store: gio::ListStore,
     selection: gtk::SingleSelection,
     list_count: gtk::Label,
-    sort_label: gtk::Label,
+    sort_dropdown: gtk::DropDown,
     empty_page: adw::StatusPage,
     empty_action: gtk::Button,
     detail_stack: gtk::Stack,
@@ -115,11 +164,12 @@ pub struct Ctx {
     pub app: adw::Application,
     pub(crate) s: RefCell<AppState>,
     pub(crate) ui: Ui,
-    pub detail_button: RefCell<Option<(gtk::Button, gtk::Label)>>,
+    pub detail_buttons: RefCell<Vec<gtk::Button>>,
     sidebar_map: RefCell<Vec<(i32, FilterMode)>>,
     updating_sidebar: Cell<bool>,
     updating_selection: Cell<bool>,
     dialog_open: Cell<bool>,
+    self_updating: Cell<bool>,
 }
 
 impl Ctx {
@@ -227,18 +277,40 @@ fn build_ui(app: &adw::Application) {
         .tooltip_text("Search (Ctrl+F)")
         .build();
 
+    let check_updates_button = gtk::Button::builder()
+        .label("Check Updates")
+        .tooltip_text("Check all providers for available updates")
+        .build();
+    let update_all_button = gtk::Button::builder()
+        .label("Update All")
+        .tooltip_text("Update every unpinned application, grouped by provider")
+        .sensitive(false)
+        .build();
+    update_all_button.add_css_class("suggested-action");
+
     let menu = gio::Menu::new();
     let section_scan = gio::Menu::new();
     section_scan.append(Some("Rescan"), Some("win.rescan"));
+    section_scan.append(Some("Check for Updates"), Some("win.check-updates"));
+    section_scan.append(Some("Update All"), Some("win.update-all"));
+    let section_organize = gio::Menu::new();
+    section_organize.append(Some("Save Snapshot"), Some("win.save-snapshot"));
+    section_organize.append(Some("View Diff"), Some("win.view-diff"));
     let section_export = gio::Menu::new();
     section_export.append(Some("Export as JSON…"), Some("win.export-json"));
     section_export.append(Some("Export as CSV…"), Some("win.export-csv"));
+    section_export.append(Some("Export as Markdown…"), Some("win.export-markdown"));
+    section_export.append(Some("Export Reinstall Script…"), Some("win.export-script"));
     let section_help = gio::Menu::new();
+    section_help.append(Some("What's New"), Some("win.whats-new"));
+    section_help.append(Some("Quick Guide / Tutorial"), Some("win.guide"));
+    section_help.append(Some("Preferences"), Some("win.preferences"));
     section_help.append(Some("Keyboard Shortcuts"), Some("win.show-help"));
     section_help.append(Some("About Almari"), Some("app.about"));
     let section_quit = gio::Menu::new();
     section_quit.append(Some("Quit"), Some("app.quit"));
     menu.append_section(None, &section_scan);
+    menu.append_section(None, &section_organize);
     menu.append_section(None, &section_export);
     menu.append_section(None, &section_help);
     menu.append_section(None, &section_quit);
@@ -250,9 +322,11 @@ fn build_ui(app: &adw::Application) {
         .menu_model(&menu)
         .build();
 
-    header.pack_end(&refresh_button);
-    header.pack_end(&search_toggle);
     header.pack_end(&menu_button);
+    header.pack_end(&search_toggle);
+    header.pack_end(&refresh_button);
+    header.pack_end(&check_updates_button);
+    header.pack_end(&update_all_button);
 
     // --- sidebar -----------------------------------------------------------
     let sidebar_list = gtk::ListBox::new();
@@ -328,10 +402,14 @@ fn build_ui(app: &adw::Application) {
     list_count.set_xalign(0.0);
     list_count.add_css_class("section-heading");
 
-    let sort_label = gtk::Label::new(Some("Name (A–Z)"));
-    sort_label.set_xalign(1.0);
-    sort_label.set_halign(gtk::Align::End);
-    sort_label.add_css_class("caption-dim");
+    let sort_dropdown = gtk::DropDown::from_strings(&[
+        "Name (A–Z)",
+        "Size (Largest First)",
+        "Install Date (Newest First)",
+        "Source",
+    ]);
+    sort_dropdown.set_tooltip_text(Some("Sort applications"));
+    sort_dropdown.set_valign(gtk::Align::Center);
 
     let list_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     list_header.set_margin_top(10);
@@ -342,7 +420,7 @@ fn build_ui(app: &adw::Application) {
     let header_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     header_spacer.set_hexpand(true);
     list_header.append(&header_spacer);
-    list_header.append(&sort_label);
+    list_header.append(&sort_dropdown);
 
     let list_pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
     list_pane.set_size_request(340, -1);
@@ -411,10 +489,18 @@ fn build_ui(app: &adw::Application) {
     split.set_show_sidebar(true);
     split.set_collapsed(false);
 
+    let banner = adw::Banner::new("");
+    banner.set_button_label(Some("View Command"));
+    banner.set_revealed(false);
+
+    let content_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content_box.append(&banner);
+    content_box.append(&split);
+
     let toolbar_view = adw::ToolbarView::new();
     toolbar_view.add_top_bar(&header);
     toolbar_view.set_top_bar_style(adw::ToolbarStyle::Raised);
-    toolbar_view.set_content(Some(&split));
+    toolbar_view.set_content(Some(&content_box));
 
     let toast_overlay = adw::ToastOverlay::new();
     toast_overlay.set_child(Some(&toolbar_view));
@@ -440,13 +526,16 @@ fn build_ui(app: &adw::Application) {
         search_toggle,
         refresh_button,
         refresh_stack,
+        check_updates_button,
+        update_all_button,
+        banner,
         content_stack,
         list_stack,
         list_view,
         list_store,
         selection,
         list_count,
-        sort_label,
+        sort_dropdown,
         empty_page,
         empty_action,
         detail_stack,
@@ -458,11 +547,12 @@ fn build_ui(app: &adw::Application) {
         app: app.clone(),
         s: RefCell::new(AppState::new()),
         ui,
-        detail_button: RefCell::new(None),
+        detail_buttons: RefCell::new(Vec::new()),
         sidebar_map: RefCell::new(Vec::new()),
         updating_sidebar: Cell::new(false),
         updating_selection: Cell::new(false),
         dialog_open: Cell::new(false),
+        self_updating: Cell::new(false),
     });
 
     wire_ui(&ctx, &factory, &menu);
@@ -470,7 +560,9 @@ fn build_ui(app: &adw::Application) {
     sync_busy(&ctx);
 
     ctx.ui.window.present();
+    present_launch_prompts(&ctx);
     start_scan(&ctx, false);
+    start_self_update_check(&ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -540,6 +632,64 @@ fn wire_ui(ctx: &Rc<Ctx>, factory: &gtk::SignalListItemFactory, _menu: &gio::Men
         });
     }
 
+    // Check Updates / Update All / Banner / Sort
+    {
+        let receiver = Rc::clone(ctx);
+        let c = Rc::clone(ctx);
+        receiver.ui.check_updates_button.connect_clicked(move |_| {
+            start_update_check(&c, true);
+        });
+    }
+    {
+        let receiver = Rc::clone(ctx);
+        let c = Rc::clone(ctx);
+        receiver.ui.update_all_button.connect_clicked(move |_| {
+            show_update_all_dialog(&c);
+        });
+    }
+    {
+        let receiver = Rc::clone(ctx);
+        let c = Rc::clone(ctx);
+        receiver.ui.banner.connect_button_clicked(move |_| {
+            let status = c.s.borrow().self_update.clone();
+            match status {
+                Some(status) if status.update_available => {
+                    if status.can_self_apply() {
+                        start_self_update_apply(&c, status);
+                    } else {
+                        show_self_update_command(&c, &status);
+                    }
+                }
+                _ => {
+                    c.ui.banner.set_revealed(false);
+                }
+            }
+        });
+    }
+    {
+        let receiver = Rc::clone(ctx);
+        let c = Rc::clone(ctx);
+        receiver.ui.sort_dropdown.connect_selected_notify(move |dropdown| {
+            let index = dropdown.selected() as usize;
+            let key = SortKey::ALL
+                .get(index)
+                .copied()
+                .unwrap_or(SortKey::Name);
+            let changed = {
+                let mut s = c.s.borrow_mut();
+                if s.sort == key {
+                    false
+                } else {
+                    s.sort = key;
+                    true
+                }
+            };
+            if changed {
+                refresh_list(&c, None);
+            }
+        });
+    }
+
     // Sidebar selection
     {
         let receiver = Rc::clone(ctx);
@@ -603,7 +753,7 @@ fn wire_ui(ctx: &Rc<Ctx>, factory: &gtk::SignalListItemFactory, _menu: &gio::Men
             };
             let uid = string.string();
             if let Some(app) = c.app_by_uid(&uid) {
-                item.set_child(Some(&view::build_app_row(&app)));
+                item.set_child(Some(&view::build_app_row(&c, &app)));
             }
         });
     }
@@ -679,11 +829,38 @@ fn wire_ui(ctx: &Rc<Ctx>, factory: &gtk::SignalListItemFactory, _menu: &gio::Men
             None => toast(ctx, "Select an application first"),
         }
     });
+    add_window_action(ctx, "check-updates", &["<Control>u"], |ctx| {
+        start_update_check(ctx, true);
+    });
+    add_window_action(ctx, "update-all", &["<Control><Shift>u"], |ctx| {
+        show_update_all_dialog(ctx);
+    });
+    add_window_action(ctx, "save-snapshot", &["<Control>s"], |ctx| {
+        save_current_snapshot(ctx);
+    });
+    add_window_action(ctx, "view-diff", &["<Control>d"], |ctx| {
+        show_diff_dialog(ctx);
+    });
     add_window_action(ctx, "export-json", &["<Control>e"], |ctx| {
         start_export(ctx, ExportFormat::Json);
     });
     add_window_action(ctx, "export-csv", &["<Control><Shift>e"], |ctx| {
         start_export(ctx, ExportFormat::Csv);
+    });
+    add_window_action(ctx, "export-markdown", &[], |ctx| {
+        start_export(ctx, ExportFormat::Markdown);
+    });
+    add_window_action(ctx, "export-script", &[], |ctx| {
+        start_export(ctx, ExportFormat::Script);
+    });
+    add_window_action(ctx, "whats-new", &[], |ctx| {
+        show_whats_new_dialog(ctx, false);
+    });
+    add_window_action(ctx, "guide", &[], |ctx| {
+        show_guide_dialog(ctx, false);
+    });
+    add_window_action(ctx, "preferences", &["<Control>comma"], |ctx| {
+        show_preferences_dialog(ctx);
     });
     add_window_action(ctx, "show-help", &["F1"], |ctx| {
         show_help(ctx);
@@ -714,9 +891,14 @@ where
 // Filtering and list/sidebar/detail refresh
 // ---------------------------------------------------------------------------
 
-fn matches_mode(app: &InstalledApp, mode: FilterMode) -> bool {
+fn matches_mode(app: &InstalledApp, mode: FilterMode, pinned_uids: &[String]) -> bool {
     match mode {
         FilterMode::All => !app.is_other,
+        FilterMode::Updates => !app.is_other && app.has_update(),
+        FilterMode::Pinned => {
+            !app.is_other && pinned_uids.iter().any(|uid| uid == &app.uid)
+        }
+        FilterMode::Broken => app.is_broken,
         FilterMode::Gui => !app.is_other && app.app_type.matches_gui_filter(),
         FilterMode::Cli => !app.is_other && app.app_type.matches_cli_filter(),
         FilterMode::Hybrid => !app.is_other && app.app_type == AppType::Hybrid,
@@ -726,46 +908,75 @@ fn matches_mode(app: &InstalledApp, mode: FilterMode) -> bool {
     }
 }
 
-fn compute_visible(apps: &[InstalledApp], mode: FilterMode, query: &str) -> Vec<usize> {
-    let query = query.trim();
-    if query.is_empty() {
-        let mut rows: Vec<usize> = apps
-            .iter()
-            .enumerate()
-            .filter(|(_, app)| matches_mode(app, mode))
-            .map(|(i, _)| i)
-            .collect();
-        rows.sort_by(|&a, &b| {
-            let left = &apps[a];
-            let right = &apps[b];
-            left.name
-                .to_lowercase()
-                .cmp(&right.name.to_lowercase())
-                .then_with(|| left.name.cmp(&right.name))
-                .then_with(|| left.uid.cmp(&right.uid))
-        });
-        rows
-    } else {
-        let mut scored: Vec<(usize, i32)> = apps
-            .iter()
-            .enumerate()
-            .filter(|(_, app)| matches_mode(app, mode))
-            .filter_map(|(i, app)| fuzzy_score_app(app, query).map(|score| (i, score)))
-            .collect();
-        scored.sort_by(|a, b| {
-            b.1.cmp(&a.1).then_with(|| {
-                apps[a.0]
-                    .name
-                    .to_lowercase()
-                    .cmp(&apps[b.0].name.to_lowercase())
-            })
-        });
-        scored.into_iter().map(|(i, _)| i).collect()
+fn compare_apps(left: &InstalledApp, right: &InstalledApp, sort: SortKey) -> std::cmp::Ordering {
+    let name_key = |app: &InstalledApp| (app.name.to_lowercase(), app.uid.clone());
+    match sort {
+        SortKey::Name => name_key(left).cmp(&name_key(right)),
+        SortKey::Size => right
+            .size_bytes()
+            .cmp(&left.size_bytes())
+            .then_with(|| name_key(left).cmp(&name_key(right))),
+        SortKey::Date => {
+            let left_date = left
+                .install_date
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            let right_date = right
+                .install_date
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            match (left_date, right_date) {
+                (Some(a), Some(b)) => b.cmp(a).then_with(|| name_key(left).cmp(&name_key(right))),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => name_key(left).cmp(&name_key(right)),
+            }
+        }
+        SortKey::Source => (
+            left.primary_source().label().to_lowercase(),
+            left.name.to_lowercase(),
+            left.uid.clone(),
+        )
+            .cmp(&(
+                right.primary_source().label().to_lowercase(),
+                right.name.to_lowercase(),
+                right.uid.clone(),
+            )),
     }
 }
 
-fn count_mode(apps: &[InstalledApp], mode: FilterMode) -> usize {
-    apps.iter().filter(|app| matches_mode(app, mode)).count()
+fn compute_visible(
+    apps: &[InstalledApp],
+    mode: FilterMode,
+    query: &str,
+    pinned_uids: &[String],
+    sort: SortKey,
+) -> Vec<usize> {
+    let query = query.trim();
+    let mut rows: Vec<usize> = if query.is_empty() {
+        apps.iter()
+            .enumerate()
+            .filter(|(_, app)| matches_mode(app, mode, pinned_uids))
+            .map(|(i, _)| i)
+            .collect()
+    } else {
+        apps.iter()
+            .enumerate()
+            .filter(|(_, app)| matches_mode(app, mode, pinned_uids))
+            .filter(|(_, app)| fuzzy_score_app(app, query).is_some())
+            .map(|(i, _)| i)
+            .collect()
+    };
+    rows.sort_by(|&a, &b| compare_apps(&apps[a], &apps[b], sort));
+    rows
+}
+
+fn count_mode(apps: &[InstalledApp], mode: FilterMode, pinned_uids: &[String]) -> usize {
+    apps.iter()
+        .filter(|app| matches_mode(app, mode, pinned_uids))
+        .count()
 }
 
 fn app_count_label(count: usize) -> String {
@@ -779,6 +990,9 @@ fn app_count_label(count: usize) -> String {
 fn category_label(mode: FilterMode) -> &'static str {
     match mode {
         FilterMode::All => "All applications",
+        FilterMode::Updates => "Updates Available",
+        FilterMode::Pinned => "Pinned",
+        FilterMode::Broken => "Orphaned / Broken",
         FilterMode::Gui => "GUI applications",
         FilterMode::Cli => "Command-line tools",
         FilterMode::Hybrid => "Hybrid (GUI + CLI)",
@@ -791,6 +1005,9 @@ fn category_label(mode: FilterMode) -> &'static str {
 fn mode_title(mode: FilterMode) -> String {
     match mode {
         FilterMode::All => "All applications".to_string(),
+        FilterMode::Updates => "Updates Available".to_string(),
+        FilterMode::Pinned => "Pinned applications".to_string(),
+        FilterMode::Broken => "Orphaned / Broken".to_string(),
         FilterMode::Gui => "GUI applications".to_string(),
         FilterMode::Cli => "Command-line tools".to_string(),
         FilterMode::Hybrid => "Hybrid applications".to_string(),
@@ -803,7 +1020,7 @@ fn mode_title(mode: FilterMode) -> String {
 fn refresh_title(ctx: &Ctx) {
     let (title, subtitle) = {
         let s = ctx.s.borrow();
-        let total = count_mode(&s.apps, s.mode);
+        let total = count_mode(&s.apps, s.mode, &s.config.pinned_uids);
         let shown = s.visible.len();
         let subtitle = if s.query.is_empty() {
             if s.mode == FilterMode::Other {
@@ -829,9 +1046,9 @@ fn refresh_title(ctx: &Ctx) {
 fn refresh_list(ctx: &Rc<Ctx>, select_uid: Option<String>) {
     let (visible, query, mode, total_mode, previous_uid) = {
         let mut s = ctx.s.borrow_mut();
-        let visible = compute_visible(&s.apps, s.mode, &s.query);
+        let visible = compute_visible(&s.apps, s.mode, &s.query, &s.config.pinned_uids, s.sort);
         s.visible = visible.clone();
-        let total_mode = count_mode(&s.apps, s.mode);
+        let total_mode = count_mode(&s.apps, s.mode, &s.config.pinned_uids);
         (visible, s.query.clone(), s.mode, total_mode, s.selected_uid.clone())
     };
     let shown = visible.len();
@@ -878,9 +1095,6 @@ fn refresh_list(ctx: &Rc<Ctx>, select_uid: Option<String>) {
         format!("{shown} of {total_mode} applications")
     };
     ctx.ui.list_count.set_text(&count_text);
-    ctx.ui
-        .sort_label
-        .set_text(if query_empty { "Name (A–Z)" } else { "Best match" });
 
     refresh_title(ctx);
 
@@ -896,6 +1110,18 @@ fn refresh_list(ctx: &Rc<Ctx>, select_uid: Option<String>) {
                 FilterMode::All => (
                     "No applications found".to_string(),
                     "Almari did not find any installed applications.".to_string(),
+                ),
+                FilterMode::Updates => (
+                    "Everything is up to date".to_string(),
+                    "No updates are currently known. Use Check Updates to query all providers again.".to_string(),
+                ),
+                FilterMode::Pinned => (
+                    "No pinned applications".to_string(),
+                    "Pin an application from its detail pane to skip it during Update All.".to_string(),
+                ),
+                FilterMode::Broken => (
+                    "No orphaned or broken entries".to_string(),
+                    "Every desktop entry and local binary symlink points to a valid target.".to_string(),
                 ),
                 FilterMode::Gui => (
                     "No GUI applications found".to_string(),
@@ -940,7 +1166,7 @@ fn clear_detail(ctx: &Ctx) {
     while let Some(child) = ctx.ui.detail_holder.first_child() {
         ctx.ui.detail_holder.remove(&child);
     }
-    *ctx.detail_button.borrow_mut() = None;
+    ctx.detail_buttons.borrow_mut().clear();
 }
 
 fn show_detail(ctx: &Rc<Ctx>, uid: &str) {
@@ -970,8 +1196,12 @@ fn rebuild_sidebar(ctx: &Rc<Ctx>) {
     let (categories, sources, current_mode, footer_text, footer_tooltip) = {
         let s = ctx.s.borrow();
         let apps = &s.apps;
+        let pinned_uids = s.config.pinned_uids.clone();
         let categories: Vec<(FilterMode, usize)> = [
             FilterMode::All,
+            FilterMode::Updates,
+            FilterMode::Pinned,
+            FilterMode::Broken,
             FilterMode::Gui,
             FilterMode::Cli,
             FilterMode::Hybrid,
@@ -979,7 +1209,7 @@ fn rebuild_sidebar(ctx: &Rc<Ctx>) {
             FilterMode::Other,
         ]
         .into_iter()
-        .map(|mode| (mode, count_mode(apps, mode)))
+        .map(|mode| (mode, count_mode(apps, mode, &pinned_uids)))
         .collect();
 
         let mut source_counts: HashMap<SourceKind, usize> = HashMap::new();
@@ -1133,15 +1363,19 @@ fn reset_to_all(ctx: &Rc<Ctx>) {
 }
 
 fn sync_busy(ctx: &Ctx) {
-    let (busy, scanning) = {
+    let (busy, scanning, has_updates) = {
         let s = ctx.s.borrow();
-        (s.task.is_some(), matches!(s.task, Some(TaskKind::Scan)))
+        let has_updates =
+            !build_update_all_plan(&s.apps, &s.config.pinned_uids).groups.is_empty();
+        (s.task.is_some(), matches!(s.task, Some(TaskKind::Scan)), has_updates)
     };
     ctx.ui.refresh_button.set_sensitive(!busy);
+    ctx.ui.check_updates_button.set_sensitive(!busy);
+    ctx.ui.update_all_button.set_sensitive(!busy && has_updates);
     ctx.ui
         .refresh_stack
         .set_visible_child_name(if scanning { "spinner" } else { "icon" });
-    if let Some((button, _)) = ctx.detail_button.borrow().as_ref() {
+    for button in ctx.detail_buttons.borrow().iter() {
         button.set_sensitive(!busy);
     }
 }
@@ -1231,22 +1465,16 @@ fn current_time_label() -> Option<String> {
 
 fn finish_scan(ctx: &Rc<Ctx>, report: almari::ScanReport, announce: bool) {
     let mut toast_message: Option<String> = None;
+    let config = ctx.s.borrow().config.clone();
     {
         let mut s = ctx.s.borrow_mut();
         s.apps = report.apps;
         s.providers = report.providers;
         s.duration_ms = report.duration_ms;
-        s.uid_index.clear();
-        let index: Vec<(String, usize)> = s
-            .apps
-            .iter()
-            .enumerate()
-            .map(|(i, app)| (app.uid.clone(), i))
-            .collect();
-        s.uid_index.extend(index);
         s.task = None;
         s.loaded_once = true;
         s.scanned_at = current_time_label();
+        rebuild_uid_index(&mut s);
 
         // If the selected source disappeared after the rescan, fall back to All.
         if let FilterMode::Source(source) = s.mode {
@@ -1258,7 +1486,13 @@ fn finish_scan(ctx: &Rc<Ctx>, report: almari::ScanReport, announce: bool) {
                 s.mode = FilterMode::All;
             }
         }
-        s.visible = compute_visible(&s.apps, s.mode, &s.query);
+        s.visible = compute_visible(
+            &s.apps,
+            s.mode,
+            &s.query,
+            &s.config.pinned_uids,
+            s.sort,
+        );
         if announce {
             let visible = s.apps.iter().filter(|app| !app.is_other).count();
             let seconds = s.duration_ms as f64 / 1000.0;
@@ -1269,12 +1503,21 @@ fn finish_scan(ctx: &Rc<Ctx>, report: almari::ScanReport, announce: bool) {
             ));
         }
     }
+    let _ = maybe_auto_snapshot(&ctx.s.borrow().apps, &config);
     ctx.ui.content_stack.set_visible_child_name("browse");
     rebuild_sidebar(ctx);
     refresh_list(ctx, None);
     sync_busy(ctx);
     if let Some(message) = toast_message {
         toast(ctx, &message);
+    }
+    let should_check = config.auto_check_updates && {
+        let s = ctx.s.borrow();
+        s.persisted
+            .apps_update_check_due(now_unix(), s.config.auto_check_interval_mins)
+    };
+    if should_check {
+        start_update_check(ctx, false);
     }
 }
 
@@ -1285,6 +1528,9 @@ fn start_dry_run(ctx: &Rc<Ctx>, uid: &str) {
     if let Some(task) = ctx.s.borrow().task.clone() {
         let message = match task {
             TaskKind::Scan => "Please wait for the inventory scan to finish",
+            TaskKind::CheckUpdates => "An update check is already running",
+            TaskKind::Update { .. } => "An update is already running",
+            TaskKind::UpdateAll => "Update All is already running",
             TaskKind::Plan { .. } => "A dry-run preview is already being prepared",
             TaskKind::Uninstall { .. } => "An uninstall is already running",
         };
@@ -1589,6 +1835,86 @@ fn show_uninstall_dialog(ctx: &Rc<Ctx>, app: &InstalledApp, plan: UninstallPlan)
         ));
     }
 
+    // Reverse dependencies / orphans
+    let additional = plan.additional_packages_removed();
+    if !additional.is_empty() {
+        let deps_section = gtk::Label::new(Some("Reverse dependencies / orphans also removed"));
+        deps_section.set_xalign(0.0);
+        deps_section.set_halign(gtk::Align::Start);
+        deps_section.add_css_class("preview-section-title");
+        content.append(&deps_section);
+        content.append(&notice_card(
+            "warning-card",
+            "dialog-warning-symbolic",
+            &format!(
+                "{} additional package{}",
+                additional.len(),
+                if additional.len() == 1 { "" } else { "s" }
+            ),
+            "warning-title",
+            &additional,
+            "warning-text",
+        ));
+    }
+
+    // Leftover user data / config paths and opt-in cleanup switch
+    let leftover_paths = plan.leftover_data_paths().to_vec();
+    let leftover_section = gtk::Label::new(Some("User data & config"));
+    leftover_section.set_xalign(0.0);
+    leftover_section.set_halign(gtk::Align::Start);
+    leftover_section.add_css_class("preview-section-title");
+    content.append(&leftover_section);
+    if leftover_paths.is_empty() {
+        content.append(&notice_card(
+            "info-card",
+            "dialog-information-symbolic",
+            "No leftover data detected",
+            "section-heading",
+            &["No user config, data or cache directories were found for this application.".to_string()],
+            "",
+        ));
+    } else {
+        let path_card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        path_card.add_css_class("info-card");
+        for path in leftover_paths.iter().take(12) {
+            let row = gtk::Label::new(Some(&path.display().to_string()));
+            row.set_xalign(0.0);
+            row.set_wrap(true);
+            row.set_wrap_mode(pango::WrapMode::WordChar);
+            row.set_selectable(true);
+            row.add_css_class("mono");
+            path_card.append(&row);
+        }
+        if leftover_paths.len() > 12 {
+            let more = gtk::Label::new(Some(&format!(
+                "… and {} more",
+                leftover_paths.len() - 12
+            )));
+            more.set_xalign(0.0);
+            more.add_css_class("caption-dim");
+            path_card.append(&more);
+        }
+        content.append(&path_card);
+    }
+    let purge_row = adw::ActionRow::builder()
+        .title("Also remove user data/config")
+        .subtitle(if leftover_paths.is_empty() {
+            "No detected paths to clean up"
+        } else {
+            "Moves the listed paths to Trash after a successful uninstall"
+        })
+        .build();
+    purge_row.set_activatable(false);
+    let purge_switch = gtk::Switch::builder()
+        .active(false)
+        .valign(gtk::Align::Center)
+        .sensitive(!leftover_paths.is_empty())
+        .build();
+    purge_row.add_suffix(&purge_switch);
+    let purge_group = adw::PreferencesGroup::new();
+    purge_group.add(&purge_row);
+    content.append(&purge_group);
+
     // Planned command
     let command_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
     command_card.add_css_class("info-card");
@@ -1753,6 +2079,7 @@ fn show_uninstall_dialog(ctx: &Rc<Ctx>, app: &InstalledApp, plan: UninstallPlan)
         let stack_click = stack.clone();
         let uninstall_click = uninstall_button.clone();
         let cancel_click = cancel_button.clone();
+        let purge_click = purge_switch.clone();
         uninstall_button.connect_clicked(move |_| {
             if ctx_click.s.borrow().task.is_some() {
                 return;
@@ -1787,13 +2114,15 @@ fn show_uninstall_dialog(ctx: &Rc<Ctx>, app: &InstalledApp, plan: UninstallPlan)
             let app_report = app_click.clone();
             let plan_run = plan_click.clone();
             let dialog_run = dialog_click.clone();
+            let purge_data = purge_click.is_active() && !leftover_paths.is_empty();
             spawn_bg(
                 move || {
-                    execute_uninstall(
+                    execute_uninstall_with_options(
                         &app_run,
                         &plan_run,
                         typed.as_deref(),
                         Arc::new(SystemRunner),
+                        purge_data,
                     )
                 },
                 move |outcome| {
@@ -1844,6 +2173,7 @@ fn handle_uninstall_result(ctx: &Rc<Ctx>, app: &InstalledApp, result: UninstallR
     }
 
     if result.success {
+        let purge_note = result.purge_note.clone();
         match result.verified_removed {
             Some(true) => toast(ctx, &format!("Uninstalled {}", app.name)),
             Some(false) => toast_high(
@@ -1867,6 +2197,9 @@ fn handle_uninstall_result(ctx: &Rc<Ctx>, app: &InstalledApp, result: UninstallR
                     None => toast(ctx, &format!("Uninstalled {}", app.name)),
                 }
             }
+        }
+        if let Some(note) = purge_note.filter(|note| !note.trim().is_empty()) {
+            toast(ctx, &format!("Data cleanup: {note}"));
         }
         start_scan(ctx, false);
         return;
@@ -1930,10 +2263,37 @@ fn show_alert(ctx: &Rc<Ctx>, heading: &str, body: &str) {
 // Export
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ExportFormat {
-    Json,
-    Csv,
+fn export_dialog_spec(format: ExportFormat) -> (&'static str, String, &'static str, &'static str, &'static str) {
+    match format {
+        ExportFormat::Json => (
+            "Export applications as JSON",
+            format!("almari-applications-{}.json", timestamp_compact()),
+            "json",
+            "JSON files (*.json)",
+            "application/json",
+        ),
+        ExportFormat::Csv => (
+            "Export applications as CSV",
+            format!("almari-applications-{}.csv", timestamp_compact()),
+            "csv",
+            "CSV files (*.csv)",
+            "text/csv",
+        ),
+        ExportFormat::Markdown => (
+            "Export applications as Markdown",
+            format!("almari-applications-{}.md", timestamp_compact()),
+            "md",
+            "Markdown files (*.md)",
+            "text/markdown",
+        ),
+        ExportFormat::Script => (
+            "Export reinstall shell script",
+            format!("almari-reinstall-{}.sh", timestamp_compact()),
+            "sh",
+            "Shell scripts (*.sh)",
+            "application/x-shellscript",
+        ),
+    }
 }
 
 fn start_export(ctx: &Rc<Ctx>, format: ExportFormat) {
@@ -1952,22 +2312,7 @@ fn start_export(ctx: &Rc<Ctx>, format: ExportFormat) {
         return;
     }
 
-    let (title, default_name, extension, filter_name, mime) = match format {
-        ExportFormat::Json => (
-            "Export applications as JSON",
-            format!("almari-applications-{}.json", timestamp_compact()),
-            "json",
-            "JSON files (*.json)",
-            "application/json",
-        ),
-        ExportFormat::Csv => (
-            "Export applications as CSV",
-            format!("almari-applications-{}.csv", timestamp_compact()),
-            "csv",
-            "CSV files (*.csv)",
-            "text/csv",
-        ),
-    };
+    let (title, default_name, extension, filter_name, mime) = export_dialog_spec(format);
 
     let file_dialog = gtk::FileDialog::builder()
         .title(title)
@@ -2001,25 +2346,17 @@ fn start_export(ctx: &Rc<Ctx>, format: ExportFormat) {
                 if path.extension().is_none() {
                     path.set_extension(extension);
                 }
-                let payload = match format {
-                    ExportFormat::Json => match serde_json::to_string_pretty(&apps) {
-                        Ok(text) => format!("{text}\n"),
-                        Err(error) => {
-                            toast_high(&ctx_done, &format!("Export failed: {error}"));
-                            return;
-                        }
-                    },
-                    ExportFormat::Csv => build_csv(&apps),
-                };
-                match std::fs::write(&path, payload) {
+                let payload = export_inventory(&apps, format);
+                match write_export(&path, &payload, format) {
                     Ok(()) => {
                         let file_name = path
                             .file_name()
                             .map(|n| n.to_string_lossy().to_string())
                             .unwrap_or_else(|| path.display().to_string());
                         let message = format!(
-                            "Exported {} to {}",
+                            "Exported {} as {} to {}",
                             app_count_label(apps.len()),
+                            format.as_str(),
                             truncate_chars(&file_name, 44)
                         );
                         toast(&ctx_done, &message);
@@ -2039,62 +2376,1335 @@ fn start_export(ctx: &Rc<Ctx>, format: ExportFormat) {
     );
 }
 
-fn csv_field(value: &str) -> String {
-    if value.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value.to_string()
-    }
-}
-
-fn build_csv(apps: &[InstalledApp]) -> String {
-    let mut out = String::from(
-        "uid,name,id,type,is_other,sources,version,origin,exec_path,desktop_file,icon,description,can_uninstall,uninstall_command,dry_run_command\n",
-    );
-    for app in apps {
-        let sources = app
-            .sources
-            .iter()
-            .map(|source| source.as_str())
-            .collect::<Vec<_>>()
-            .join(";");
-        let fields: [String; 15] = [
-            app.uid.clone(),
-            app.name.clone(),
-            app.id.clone(),
-            app.app_type.as_str().to_string(),
-            app.is_other.to_string(),
-            sources,
-            app.version.clone().unwrap_or_default(),
-            app.origin_detail.clone().unwrap_or_default(),
-            app.exec_path.clone().unwrap_or_default(),
-            app.desktop_file
-                .as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_default(),
-            app.icon_name.clone().unwrap_or_default(),
-            app.description.clone().unwrap_or_default(),
-            app.can_uninstall().to_string(),
-            app.uninstall_display().unwrap_or_default(),
-            app.dry_run_display().unwrap_or_default(),
-        ];
-        let line = fields
-            .iter()
-            .map(|field| csv_field(field))
-            .collect::<Vec<_>>()
-            .join(",");
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out
-}
-
 fn timestamp_compact() -> String {
     glib::DateTime::now_local()
         .ok()
         .and_then(|dt| dt.format("%Y%m%d-%H%M").ok())
         .map(|s| s.to_string())
         .unwrap_or_else(|| "export".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// v0.2.0: updates, pinning, self-update, snapshots, guide, preferences
+// ---------------------------------------------------------------------------
+
+fn persist_state_update<F>(ctx: &Rc<Ctx>, update: F)
+where
+    F: FnOnce(&mut AlmariState),
+{
+    let mut state = load_state();
+    update(&mut state);
+    if let Err(err) = save_state(&state) {
+        toast_high(ctx, &format!("Could not save Almari state: {err}"));
+    }
+    ctx.s.borrow_mut().persisted = state;
+}
+
+fn app_data_paths(app: &InstalledApp) -> Vec<PathBuf> {
+    let mut paths = detect_leftover_paths(app);
+    for path in &app.data_paths {
+        if !paths.contains(path) {
+            paths.push(path.clone());
+        }
+    }
+    paths
+}
+
+fn toggle_pin(ctx: &Rc<Ctx>, uid: &str) {
+    let (was_pinned, mut config) = {
+        let s = ctx.s.borrow();
+        (s.config.is_pinned(uid), s.config.clone())
+    };
+    if was_pinned {
+        config.unpin(uid);
+    } else {
+        config.pin(uid);
+    }
+    match save_config(&config) {
+        Ok(()) => {
+            ctx.s.borrow_mut().config = config;
+            toast(
+                ctx,
+                if was_pinned {
+                    "Unpinned — Update All will include it again"
+                } else {
+                    "Pinned — Update All will skip it"
+                },
+            );
+            sync_busy(ctx);
+            rebuild_sidebar(ctx);
+            refresh_list(ctx, Some(uid.to_string()));
+        }
+        Err(err) => toast_high(ctx, &format!("Could not save pin: {err}")),
+    }
+}
+
+fn start_update_check(ctx: &Rc<Ctx>, announce: bool) {
+    {
+        let s = ctx.s.borrow();
+        if s.task.is_some() {
+            drop(s);
+            if announce {
+                toast(ctx, "Another operation is already in progress");
+            }
+            return;
+        }
+    }
+    ctx.s.borrow_mut().task = Some(TaskKind::CheckUpdates);
+    sync_busy(ctx);
+    if announce {
+        toast(ctx, "Checking for updates across providers…");
+    }
+    let mut apps = ctx.s.borrow().apps.clone();
+    let ctx_done = Rc::clone(ctx);
+    spawn_bg(
+        move || {
+            let report = check_all_updates(&mut apps, Arc::new(SystemRunner));
+            (apps, report)
+        },
+        move |outcome| {
+            ctx_done.s.borrow_mut().task = None;
+            match outcome {
+                Ok((apps, report)) => {
+                    {
+                        let mut s = ctx_done.s.borrow_mut();
+                        s.apps = apps;
+                        rebuild_uid_index(&mut s);
+                    }
+                    persist_state_update(&ctx_done, |state| {
+                        state.mark_apps_update_check(now_unix());
+                    });
+                    rebuild_sidebar(&ctx_done);
+                    refresh_list(&ctx_done, None);
+                    sync_busy(&ctx_done);
+
+                    // Avoid an automatic update/scan/check retry loop when a
+                    // configured auto-update command keeps failing (or the
+                    // check interval is set to zero).
+                    let auto_guard_ok = ctx_done
+                        .s
+                        .borrow()
+                        .last_auto_update
+                        .map(|at| at.elapsed() >= Duration::from_secs(600))
+                        .unwrap_or(true);
+                    let auto_plan = if auto_guard_ok {
+                        let s = ctx_done.s.borrow();
+                        auto_update_plan(&s.apps, &s.config)
+                    } else {
+                        Default::default()
+                    };
+                    if !auto_plan.groups.is_empty() {
+                        let count = auto_plan.update_count;
+                        ctx_done.s.borrow_mut().last_auto_update =
+                            Some(std::time::Instant::now());
+                        toast(
+                            &ctx_done,
+                            &format!("Auto-updating {count} configured update(s)…"),
+                        );
+                        run_update_all_plan(&ctx_done, auto_plan, false);
+                    } else if announce {
+                        if report.updates_found == 0 {
+                            toast(&ctx_done, "All applications are up to date");
+                        } else if report.errors.is_empty() {
+                            toast(
+                                &ctx_done,
+                                &format!(
+                                    "{} update(s) available across {} provider(s)",
+                                    report.updates_found, report.providers_checked
+                                ),
+                            );
+                        } else {
+                            toast(
+                                &ctx_done,
+                                &format!(
+                                    "{} update(s) available — {} provider warning(s)",
+                                    report.updates_found,
+                                    report.errors.len()
+                                ),
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    sync_busy(&ctx_done);
+                    toast_high(&ctx_done, &format!("Update check failed: {error}"));
+                }
+            }
+        },
+    );
+}
+
+fn show_single_update_dialog(ctx: &Rc<Ctx>, uid: &str) {
+    if ctx.dialog_open.get() {
+        return;
+    }
+    if let Some(task) = ctx.s.borrow().task.clone() {
+        let message = match task {
+            TaskKind::Scan => "Please wait for the inventory scan to finish",
+            TaskKind::CheckUpdates => "An update check is running — try again once it finishes",
+            TaskKind::Update { .. } => "An update is already running",
+            TaskKind::UpdateAll => "Update All is already running",
+            TaskKind::Plan { .. } => "A dry-run preview is being prepared",
+            TaskKind::Uninstall { .. } => "An uninstall is running",
+        };
+        toast(ctx, message);
+        return;
+    }
+    let Some(app) = ctx.app_by_uid(uid) else {
+        return;
+    };
+    let plan = build_update_plan(&app, &ctx.s.borrow().config);
+    if !plan.can_update {
+        toast_high(
+            ctx,
+            &plan
+                .blocked_reason
+                .clone()
+                .unwrap_or_else(|| "No update command is available".to_string()),
+        );
+        return;
+    }
+    ctx.dialog_open.set(true);
+
+    let dialog = adw::Dialog::builder()
+        .title(format!("Update {}", plan.name))
+        .content_width(560)
+        .content_height(500)
+        .can_close(true)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    content.set_margin_top(18);
+    content.set_margin_bottom(18);
+    content.set_margin_start(22);
+    content.set_margin_end(22);
+
+    let version_line = format!(
+        "{}  →  {}",
+        plan.current_version.as_deref().unwrap_or("—"),
+        plan.available_version.as_deref().unwrap_or("latest")
+    );
+    content.append(&view::wrap_label(&version_line, &["title-2"]));
+
+    let scope = plan
+        .source
+        .label()
+        .to_string();
+    content.append(&view::wrap_label(
+        &format!("Source: {scope}"),
+        &["dim-label"],
+    ));
+
+    let command_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    command_card.add_css_class("info-card");
+    let caption = gtk::Label::new(Some("UPDATE COMMAND"));
+    caption.set_xalign(0.0);
+    caption.add_css_class("field-caption");
+    command_card.append(&caption);
+    let command_label = gtk::Label::new(Some(&plan.shell_command()));
+    command_label.set_xalign(0.0);
+    command_label.set_wrap(true);
+    command_label.set_wrap_mode(pango::WrapMode::WordChar);
+    command_label.set_selectable(true);
+    command_label.add_css_class("mono");
+    command_card.append(&command_label);
+    if let Some(dry) = plan.dry_run_shell_command() {
+        let dry_label = gtk::Label::new(Some(&format!("Dry-run: {dry}")));
+        dry_label.set_xalign(0.0);
+        dry_label.set_wrap(true);
+        dry_label.set_wrap_mode(pango::WrapMode::WordChar);
+        dry_label.set_selectable(true);
+        dry_label.add_css_class("caption-dim");
+        command_card.append(&dry_label);
+    }
+    content.append(&command_card);
+
+    let elevation = if plan.requires_elevation {
+        "This command asks for administrator privileges via pkexec (Polkit) for this single command only."
+    } else {
+        "This update runs in your user session without administrator privileges."
+    };
+    content.append(&view::wrap_label(elevation, &["caption-dim"]));
+
+    if plan.pinned {
+        content.append(&notice_card(
+            "warning-card",
+            "dialog-warning-symbolic",
+            "Pinned application",
+            "warning-title",
+            &["This app is pinned, so Update All skips it. This explicit single update will still proceed.".to_string()],
+            "warning-text",
+        ));
+    }
+    if !plan.warnings.is_empty() {
+        content.append(&notice_card(
+            "warning-card",
+            "dialog-warning-symbolic",
+            "Review before updating",
+            "warning-title",
+            &plan.warnings,
+            "warning-text",
+        ));
+    }
+
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    scroller.set_child(Some(&content));
+    toolbar.set_content(Some(&scroller));
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    footer.set_halign(gtk::Align::End);
+    footer.set_margin_top(10);
+    footer.set_margin_bottom(16);
+    footer.set_margin_start(22);
+    footer.set_margin_end(22);
+    let cancel_button = gtk::Button::with_label("Cancel");
+    let update_button = gtk::Button::with_label("Update");
+    update_button.add_css_class("pill");
+    update_button.add_css_class("suggested-action");
+    footer.append(&cancel_button);
+    footer.append(&update_button);
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(&toolbar);
+    root.append(&footer);
+    dialog.set_child(Some(&root));
+
+    {
+        let dialog_close = dialog.clone();
+        cancel_button.connect_clicked(move |_| {
+            dialog_close.close();
+        });
+    }
+    {
+        let ctx_click = Rc::clone(ctx);
+        let dialog_click = dialog.clone();
+        let plan_click = plan.clone();
+        update_button.connect_clicked(move |_| {
+            if ctx_click.s.borrow().task.is_some() {
+                return;
+            }
+            dialog_click.close();
+            let uid = plan_click.uid.clone();
+            ctx_click.s.borrow_mut().task = Some(TaskKind::Update { uid });
+            sync_busy(&ctx_click);
+            let ctx_done = Rc::clone(&ctx_click);
+            let plan_run = plan_click.clone();
+            let plan_name = plan_click.name.clone();
+            spawn_bg(
+                move || execute_update(&plan_run, Arc::new(SystemRunner)),
+                move |outcome| {
+                    ctx_done.s.borrow_mut().task = None;
+                    sync_busy(&ctx_done);
+                    match outcome {
+                        Ok(result) => {
+                            if result.success && !result.cancelled {
+                                toast(
+                                    &ctx_done,
+                                    &format!("{}: {}", plan_name, result.summary()),
+                                );
+                            } else if result.cancelled {
+                                toast(
+                                    &ctx_done,
+                                    &format!("Update of {} was cancelled", plan_name),
+                                );
+                            } else {
+                                toast_high(
+                                    &ctx_done,
+                                    &format!(
+                                        "Update of {} failed: {}",
+                                        plan_name,
+                                        result.summary()
+                                    ),
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            toast_high(&ctx_done, &format!("Update failed: {error}"));
+                        }
+                    }
+                    start_scan(&ctx_done, false);
+                },
+            );
+        });
+    }
+    {
+        let ctx_closed = Rc::clone(ctx);
+        dialog.connect_closed(move |_| {
+            ctx_closed.dialog_open.set(false);
+        });
+    }
+    dialog.present(Some(&ctx.ui.window));
+}
+
+fn run_update_all_plan(ctx: &Rc<Ctx>, plan: UpdateAllPlan, interactive: bool) {
+    if ctx.s.borrow().task.is_some() {
+        return;
+    }
+    let group_count = plan.groups.len();
+    let update_count = plan.update_count;
+    let commands: Vec<String> = plan
+        .groups
+        .iter()
+        .map(|group| {
+            let scope = group
+                .container
+                .clone()
+                .map(|container| format!("Distrobox · {container}"))
+                .unwrap_or_else(|| group.source.label().to_string());
+            format!("{scope}: {}", group.shell_command())
+        })
+        .collect();
+    ctx.s.borrow_mut().task = Some(TaskKind::UpdateAll);
+    sync_busy(ctx);
+    let ctx_done = Rc::clone(ctx);
+    spawn_bg(
+        move || execute_update_all(&plan, Arc::new(SystemRunner)),
+        move |outcome| {
+            ctx_done.s.borrow_mut().task = None;
+            sync_busy(&ctx_done);
+            match outcome {
+                Ok(results) => {
+                    let succeeded = results
+                        .iter()
+                        .filter(|result| result.success && !result.cancelled)
+                        .count();
+                    if succeeded == group_count {
+                        toast(
+                            &ctx_done,
+                            &format!(
+                                "Update All finished — {} update(s) in {} group(s)",
+                                update_count, group_count
+                            ),
+                        );
+                    } else {
+                        let mut detail = format!(
+                            "{succeeded} of {group_count} provider group(s) succeeded."
+                        );
+                        for (command, result) in commands.iter().zip(results.iter()) {
+                            if !(result.success && !result.cancelled) {
+                                detail.push_str(&format!(
+                                    "\n\n$ {command}\n{}",
+                                    result.summary()
+                                ));
+                                let stderr = result.stderr.trim();
+                                if !stderr.is_empty() {
+                                    detail.push('\n');
+                                    detail.push_str(&tail_chars(stderr, 600));
+                                }
+                            }
+                        }
+                        if interactive {
+                            show_alert(&ctx_done, "Update All incomplete", &detail);
+                        } else {
+                            toast_high(
+                                &ctx_done,
+                                &format!("Auto-update incomplete: {succeeded}/{group_count} group(s) succeeded"),
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    toast_high(&ctx_done, &format!("Update All failed: {error}"));
+                }
+            }
+            start_scan(&ctx_done, false);
+        },
+    );
+}
+
+fn show_update_all_dialog(ctx: &Rc<Ctx>) {
+    if ctx.dialog_open.get() {
+        return;
+    }
+    if let Some(task) = ctx.s.borrow().task.clone() {
+        let message = match task {
+            TaskKind::Scan => "Please wait for the inventory scan to finish",
+            TaskKind::CheckUpdates => "An update check is running — try again once it finishes",
+            TaskKind::Update { .. } => "An update is already running",
+            TaskKind::UpdateAll => "Update All is already running",
+            TaskKind::Plan { .. } => "A dry-run preview is being prepared",
+            TaskKind::Uninstall { .. } => "An uninstall is running",
+        };
+        toast(ctx, message);
+        return;
+    }
+    let plan = {
+        let s = ctx.s.borrow();
+        build_update_all_plan(&s.apps, &s.config.pinned_uids)
+    };
+    if plan.groups.is_empty() {
+        toast(ctx, "No updates are available — use Check Updates first");
+        return;
+    }
+    ctx.dialog_open.set(true);
+
+    let dialog = adw::Dialog::builder()
+        .title("Update All")
+        .content_width(620)
+        .content_height(620)
+        .can_close(true)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(16);
+    content.set_margin_bottom(16);
+    content.set_margin_start(22);
+    content.set_margin_end(22);
+
+    content.append(&view::wrap_label(
+        &format!(
+            "{} update(s) grouped into {} provider command(s). Pinned applications are skipped.",
+            plan.update_count,
+            plan.groups.len()
+        ),
+        &["dim-label"],
+    ));
+
+    for group in &plan.groups {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 5);
+        card.add_css_class("info-card");
+        let scope = group
+            .container
+            .as_deref()
+            .map(|container| format!("Distrobox container · {container}"))
+            .unwrap_or_else(|| group.source.label().to_string());
+        card.append(&view::wrap_label(
+            &format!("{scope} — {}", group.app_names.join(", ")),
+            &["section-heading"],
+        ));
+        let cmd = gtk::Label::new(Some(&group.shell_command()));
+        cmd.set_xalign(0.0);
+        cmd.set_wrap(true);
+        cmd.set_wrap_mode(pango::WrapMode::WordChar);
+        cmd.set_selectable(true);
+        cmd.add_css_class("mono");
+        cmd.add_css_class("command-text");
+        card.append(&cmd);
+        if let Some(dry) = group.dry_run_shell_command() {
+            let dry_label = gtk::Label::new(Some(&format!("Dry-run: {dry}")));
+            dry_label.set_xalign(0.0);
+            dry_label.set_wrap(true);
+            dry_label.set_wrap_mode(pango::WrapMode::WordChar);
+            dry_label.set_selectable(true);
+            dry_label.add_css_class("caption-dim");
+            card.append(&dry_label);
+        }
+        for warning in &group.warnings {
+            card.append(&view::wrap_label(
+                &format!("⚠ {warning}"),
+                &["warning-text"],
+            ));
+        }
+        content.append(&card);
+    }
+    if !plan.skipped_pinned.is_empty() {
+        content.append(&view::wrap_label(
+            &format!("Skipped pinned: {}", plan.skipped_pinned.join(", ")),
+            &["caption-dim"],
+        ));
+    }
+    for warning in &plan.warnings {
+        content.append(&notice_card(
+            "warning-card",
+            "dialog-warning-symbolic",
+            "Review before updating",
+            "warning-title",
+            std::slice::from_ref(warning),
+            "warning-text",
+        ));
+    }
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    footer.set_halign(gtk::Align::End);
+    footer.set_margin_top(10);
+    footer.set_margin_bottom(16);
+    footer.set_margin_start(22);
+    footer.set_margin_end(22);
+    let cancel_button = gtk::Button::with_label("Cancel");
+    let confirm_button = gtk::Button::with_label("Update All");
+    confirm_button.add_css_class("pill");
+    confirm_button.add_css_class("suggested-action");
+    footer.append(&cancel_button);
+    footer.append(&confirm_button);
+
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    scroller.set_child(Some(&content));
+    toolbar.set_content(Some(&scroller));
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(&toolbar);
+    root.append(&footer);
+    dialog.set_child(Some(&root));
+
+    {
+        let dialog_close = dialog.clone();
+        cancel_button.connect_clicked(move |_| {
+            dialog_close.close();
+        });
+    }
+    {
+        let ctx_click = Rc::clone(ctx);
+        let dialog_click = dialog.clone();
+        let plan_click = plan.clone();
+        confirm_button.connect_clicked(move |_| {
+            if ctx_click.s.borrow().task.is_some() {
+                return;
+            }
+            dialog_click.close();
+            run_update_all_plan(&ctx_click, plan_click.clone(), true);
+        });
+    }
+    {
+        let ctx_closed = Rc::clone(ctx);
+        dialog.connect_closed(move |_| {
+            ctx_closed.dialog_open.set(false);
+        });
+    }
+    dialog.present(Some(&ctx.ui.window));
+}
+
+fn start_self_update_check(ctx: &Rc<Ctx>) {
+    let enabled = ctx.s.borrow().config.auto_check_self_update;
+    if !enabled {
+        return;
+    }
+    let ctx_done = Rc::clone(ctx);
+    spawn_bg(
+        move || check_self_update(false),
+        move |outcome| {
+            if let Ok(Ok(status)) = outcome {
+                finish_self_update_status(&ctx_done, status);
+            }
+        },
+    );
+}
+
+fn finish_self_update_status(ctx: &Rc<Ctx>, status: SelfUpdateStatus) {
+    if !status.update_available {
+        return;
+    }
+    let auto = {
+        let s = ctx.s.borrow();
+        should_auto_apply(&s.config, &status)
+    };
+    ctx.s.borrow_mut().self_update = Some(status.clone());
+    if auto {
+        start_self_update_apply(ctx, status);
+        return;
+    }
+    let button_label = if status.can_self_apply() {
+        "Update Almari"
+    } else {
+        "View Command"
+    };
+    ctx.ui.banner.set_button_label(Some(button_label));
+    ctx.ui.banner.set_title(&format!(
+        "Almari v{} is available — you have v{}.",
+        status.latest_version, status.current_version
+    ));
+    ctx.ui.banner.set_revealed(true);
+}
+
+fn start_self_update_apply(ctx: &Rc<Ctx>, status: SelfUpdateStatus) {
+    if ctx.self_updating.get() {
+        return;
+    }
+    ctx.self_updating.set(true);
+    let ctx_done = Rc::clone(ctx);
+    spawn_bg(
+        move || apply_self_update(&status, Arc::new(SystemRunner)),
+        move |outcome| {
+            ctx_done.self_updating.set(false);
+            match outcome {
+                Ok(Ok(outcome)) => {
+                    let message = outcome.message().to_string();
+                    if outcome.updated() {
+                        ctx_done.ui.banner.set_revealed(false);
+                        ctx_done.s.borrow_mut().self_update = None;
+                        toast(&ctx_done, &message);
+                    } else {
+                        show_alert(&ctx_done, "Update Almari", &message);
+                    }
+                }
+                Ok(Err(error)) => {
+                    toast_high(&ctx_done, &format!("Almari self-update failed: {error}"));
+                }
+                Err(error) => {
+                    toast_high(&ctx_done, &format!("Almari self-update failed: {error}"));
+                }
+            }
+        },
+    );
+}
+
+fn show_self_update_command(ctx: &Rc<Ctx>, status: &SelfUpdateStatus) {
+    if ctx.dialog_open.get() {
+        return;
+    }
+    ctx.dialog_open.set(true);
+    let command = status
+        .manual_upgrade_command()
+        .unwrap_or_else(|| "Use your package manager to upgrade almari".to_string());
+
+    let dialog = adw::Dialog::builder()
+        .title("Update Almari")
+        .content_width(560)
+        .content_height(340)
+        .can_close(true)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    content.set_margin_top(18);
+    content.set_margin_bottom(18);
+    content.set_margin_start(22);
+    content.set_margin_end(22);
+    content.append(&view::wrap_label(
+        &format!(
+            "Almari v{} is installed via {}. Almari never overwrites system-managed binaries; upgrade it with your package manager.",
+            status.current_version,
+            status.install_method.label()
+        ),
+        &[],
+    ));
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    card.add_css_class("info-card");
+    let caption = gtk::Label::new(Some("UPGRADE COMMAND"));
+    caption.set_xalign(0.0);
+    caption.add_css_class("field-caption");
+    card.append(&caption);
+    let command_label = gtk::Label::new(Some(&command));
+    command_label.set_xalign(0.0);
+    command_label.set_wrap(true);
+    command_label.set_wrap_mode(pango::WrapMode::WordChar);
+    command_label.set_selectable(true);
+    command_label.add_css_class("mono");
+    card.append(&command_label);
+    content.append(&card);
+
+    toolbar.set_content(Some(&content));
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    footer.set_halign(gtk::Align::End);
+    footer.set_margin_top(8);
+    footer.set_margin_bottom(16);
+    footer.set_margin_start(22);
+    footer.set_margin_end(22);
+    let copy_button = gtk::Button::with_label("Copy Command");
+    let close_button = gtk::Button::with_label("Close");
+    close_button.add_css_class("suggested-action");
+    footer.append(&copy_button);
+    footer.append(&close_button);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(&toolbar);
+    root.append(&footer);
+    dialog.set_child(Some(&root));
+
+    {
+        let c = Rc::clone(ctx);
+        let text = command.clone();
+        copy_button.connect_clicked(move |_| c.copy_text(&text));
+    }
+    {
+        let d = dialog.clone();
+        close_button.connect_clicked(move |_| {
+            d.close();
+        });
+    }
+    {
+        let ctx_closed = Rc::clone(ctx);
+        dialog.connect_closed(move |_| {
+            ctx_closed.dialog_open.set(false);
+        });
+    }
+    dialog.present(Some(&ctx.ui.window));
+}
+
+fn save_current_snapshot(ctx: &Rc<Ctx>) {
+    let apps = ctx.s.borrow().apps.clone();
+    if apps.is_empty() {
+        toast(ctx, "No applications to snapshot yet");
+        return;
+    }
+    match save_snapshot(&apps, Some("manual")) {
+        Ok(path) => {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            toast(
+                ctx,
+                &format!("Snapshot saved: {} ({} apps)", truncate_chars(&name, 44), apps.len()),
+            );
+        }
+        Err(err) => toast_high(ctx, &format!("Could not save snapshot: {err}")),
+    }
+}
+
+fn show_diff_dialog(ctx: &Rc<Ctx>) {
+    if ctx.dialog_open.get() {
+        return;
+    }
+    let (title, baseline) = match resolve_snapshot(None) {
+        Ok(saved) => {
+            let apps = ctx.s.borrow().apps.clone();
+            let diff = diff_snapshot_against_current(&saved.snapshot, &apps);
+            let text = format_diff(&diff, &saved.file_name, "current inventory");
+            (format!("Snapshot diff — {}", saved.file_name), text)
+        }
+        Err(_) => (
+            "Snapshot diff".to_string(),
+            "No snapshots saved yet.\n\nUse the menu item “Save Snapshot” to save the current inventory, then open View Diff again to compare."
+                .to_string(),
+        ),
+    };
+    show_text_dialog(ctx, "Snapshot diff", &title, &baseline, 640, 560);
+}
+
+fn show_text_dialog(
+    ctx: &Rc<Ctx>,
+    window_title: &str,
+    heading: &str,
+    text: &str,
+    width: i32,
+    height: i32,
+) {
+    if ctx.dialog_open.get() {
+        return;
+    }
+    ctx.dialog_open.set(true);
+    let dialog = adw::Dialog::builder()
+        .title(window_title)
+        .content_width(width)
+        .content_height(height)
+        .can_close(true)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_top(16);
+    root.set_margin_bottom(16);
+    root.set_margin_start(20);
+    root.set_margin_end(20);
+    root.append(&view::wrap_label(heading, &["title-3"]));
+
+    let text_view = gtk::TextView::new();
+    text_view.set_editable(false);
+    text_view.set_cursor_visible(false);
+    text_view.set_wrap_mode(gtk::WrapMode::WordChar);
+    text_view.set_monospace(true);
+    text_view.set_left_margin(10);
+    text_view.set_right_margin(10);
+    text_view.set_top_margin(8);
+    text_view.set_bottom_margin(8);
+    text_view.buffer().set_text(text);
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    scroller.set_child(Some(&text_view));
+    scroller.add_css_class("info-card");
+    root.append(&scroller);
+
+    toolbar.set_content(Some(&root));
+    dialog.set_child(Some(&toolbar));
+    {
+        let ctx_closed = Rc::clone(ctx);
+        dialog.connect_closed(move |_| {
+            ctx_closed.dialog_open.set(false);
+        });
+    }
+    dialog.present(Some(&ctx.ui.window));
+}
+
+fn add_preference_switch<F>(
+    group: &adw::PreferencesGroup,
+    ctx: &Rc<Ctx>,
+    title: &str,
+    subtitle: &str,
+    initial: bool,
+    apply: F,
+) where
+    F: Fn(&mut AlmariConfig, bool) + 'static,
+{
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .subtitle_lines(0)
+        .build();
+    row.set_activatable(false);
+    let switch = gtk::Switch::builder()
+        .active(initial)
+        .valign(gtk::Align::Center)
+        .build();
+    row.add_suffix(&switch);
+    group.add(&row);
+
+    let c = Rc::clone(ctx);
+    switch.connect_active_notify(move |switch| {
+        let config = {
+            let mut s = c.s.borrow_mut();
+            apply(&mut s.config, switch.is_active());
+            s.config.clone()
+        };
+        if let Err(err) = save_config(&config) {
+            toast_high(&c, &format!("Could not save preferences: {err}"));
+        }
+        sync_busy(&c);
+        rebuild_sidebar(&c);
+        refresh_list(&c, None);
+    });
+}
+
+fn show_preferences_dialog(ctx: &Rc<Ctx>) {
+    if ctx.dialog_open.get() {
+        return;
+    }
+    ctx.dialog_open.set(true);
+    let config = ctx.s.borrow().config.clone();
+
+    let dialog = adw::Dialog::builder()
+        .title("Preferences")
+        .content_width(620)
+        .content_height(640)
+        .can_close(true)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let page = adw::PreferencesPage::new();
+    page.set_margin_top(12);
+    page.set_margin_bottom(24);
+
+    let updates_group = adw::PreferencesGroup::builder()
+        .title("Application Updates")
+        .build();
+    add_preference_switch(
+        &updates_group,
+        ctx,
+        "Check for updates automatically",
+        "Query providers for available updates in the background after scanning",
+        config.auto_check_updates,
+        |cfg, value| cfg.auto_check_updates = value,
+    );
+    add_preference_switch(
+        &updates_group,
+        ctx,
+        "Auto-update user-space apps",
+        "Silently update Flatpak user, Homebrew, pipx, Cargo and npm apps when updates are found",
+        config.auto_update_userspace,
+        |cfg, value| cfg.auto_update_userspace = value,
+    );
+    add_preference_switch(
+        &updates_group,
+        ctx,
+        "Auto-update system packages",
+        "WARNING: runs pkexec package updates without asking. Only enable this if you understand the risk.",
+        config.auto_update_system,
+        |cfg, value| cfg.auto_update_system = value,
+    );
+    page.add(&updates_group);
+
+    let self_group = adw::PreferencesGroup::builder()
+        .title("Almari Self-Update")
+        .build();
+    add_preference_switch(
+        &self_group,
+        ctx,
+        "Check for Almari updates automatically",
+        "Check GitHub Releases on launch (at most once every 6 hours)",
+        config.auto_check_self_update,
+        |cfg, value| cfg.auto_check_self_update = value,
+    );
+    add_preference_switch(
+        &self_group,
+        ctx,
+        "Auto-update Almari",
+        "Only applies to user-space installs; SHA-256 verified before replacing binaries",
+        config.auto_self_update,
+        |cfg, value| cfg.auto_self_update = value,
+    );
+    page.add(&self_group);
+
+    let snapshot_group = adw::PreferencesGroup::builder()
+        .title("Snapshots")
+        .build();
+    add_preference_switch(
+        &snapshot_group,
+        ctx,
+        "Save automatic snapshots",
+        "Periodically save a snapshot of the installed inventory for diffing",
+        config.auto_snapshot_enabled,
+        |cfg, value| cfg.auto_snapshot_enabled = value,
+    );
+    page.add(&snapshot_group);
+
+    toolbar.set_content(Some(&page));
+    dialog.set_child(Some(&toolbar));
+    {
+        let ctx_closed = Rc::clone(ctx);
+        dialog.connect_closed(move |_| {
+            ctx_closed.dialog_open.set(false);
+        });
+    }
+    dialog.present(Some(&ctx.ui.window));
+}
+
+fn show_whats_new_dialog(ctx: &Rc<Ctx>, mark_seen: bool) {
+    if ctx.dialog_open.get() {
+        return;
+    }
+    ctx.dialog_open.set(true);
+    let version = current_version();
+    let release = release_for(version).unwrap_or_else(|| latest_release());
+    let title = whats_new_title(version);
+
+    let dialog = adw::Dialog::builder()
+        .title(title.clone())
+        .content_width(620)
+        .content_height(620)
+        .can_close(true)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(18);
+    content.set_margin_bottom(18);
+    content.set_margin_start(24);
+    content.set_margin_end(24);
+    content.append(&view::wrap_label(release.title, &["title-1"]));
+    content.append(&view::wrap_label(
+        &format!("Released {} — {}", release.date, release.summary),
+        &["dim-label"],
+    ));
+    for highlight in release.highlights {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let icon = gtk::Image::from_icon_name("object-select-symbolic");
+        icon.set_valign(gtk::Align::Start);
+        icon.set_margin_top(3);
+        row.append(&icon);
+        row.append(&view::wrap_label(highlight, &[]));
+        content.append(&row);
+    }
+    if let Some(status) = ctx.s.borrow().self_update.clone() {
+        if status.update_available {
+            let mut lines = vec![format!(
+                "Almari v{} is available (you have v{}).",
+                status.latest_version, status.current_version
+            )];
+            if let Some(command) = status.manual_upgrade_command() {
+                lines.push(format!("Upgrade command: {command}"));
+            } else {
+                lines.push("Run `almari self-update` to download, verify SHA-256 and replace the user-space install.".to_string());
+            }
+            content.append(&notice_card(
+                "info-card",
+                "software-update-available-symbolic",
+                "Almari update available",
+                "section-heading",
+                &lines,
+                "",
+            ));
+        }
+    }
+
+    let scroller = gtk::ScrolledWindow::new();
+    scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroller.set_vexpand(true);
+    scroller.set_child(Some(&content));
+    toolbar.set_content(Some(&scroller));
+    dialog.set_child(Some(&toolbar));
+    {
+        let ctx_closed = Rc::clone(ctx);
+        dialog.connect_closed(move |_| {
+            ctx_closed.dialog_open.set(false);
+            if mark_seen {
+                persist_state_update(&ctx_closed, |state| {
+                    state.mark_version_seen(current_version());
+                });
+            }
+        });
+    }
+    dialog.present(Some(&ctx.ui.window));
+}
+
+fn render_guide_card(
+    index: usize,
+    progress: &gtk::Label,
+    title: &gtk::Label,
+    summary: &gtk::Label,
+    details: &gtk::Box,
+    back: &gtk::Button,
+    next: &gtk::Button,
+) {
+    let total = GUIDE_STEPS.len();
+    let index = index.min(total.saturating_sub(1));
+    let step = &GUIDE_STEPS[index];
+    progress.set_text(&format!("Card {} of {}", index + 1, total));
+    title.set_text(step.title);
+    summary.set_text(step.summary);
+    while let Some(child) = details.first_child() {
+        details.remove(&child);
+    }
+    for detail in step.details {
+        details.append(&view::wrap_label(&format!("•  {detail}"), &[]));
+    }
+    back.set_sensitive(index > 0);
+    next.set_label(if index + 1 >= total { "Finish" } else { "Next" });
+}
+
+fn show_guide_dialog(ctx: &Rc<Ctx>, first_run: bool) {
+    if ctx.dialog_open.get() {
+        return;
+    }
+    ctx.dialog_open.set(true);
+    let dialog = adw::Dialog::builder()
+        .title(if first_run { "Welcome to Almari" } else { "Quick Guide" })
+        .content_width(620)
+        .content_height(560)
+        .can_close(true)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    content.set_margin_top(18);
+    content.set_margin_bottom(18);
+    content.set_margin_start(24);
+    content.set_margin_end(24);
+
+    let progress = gtk::Label::new(None);
+    progress.set_xalign(0.0);
+    progress.add_css_class("caption-dim");
+    content.append(&progress);
+
+    let title = gtk::Label::new(None);
+    title.set_xalign(0.0);
+    title.set_wrap(true);
+    title.set_wrap_mode(pango::WrapMode::WordChar);
+    title.add_css_class("title-1");
+    content.append(&title);
+
+    let summary = gtk::Label::new(None);
+    summary.set_xalign(0.0);
+    summary.set_wrap(true);
+    summary.set_wrap_mode(pango::WrapMode::WordChar);
+    summary.add_css_class("detail-description");
+    content.append(&summary);
+
+    let details = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    details.set_margin_top(6);
+    content.append(&details);
+
+    toolbar.set_content(Some(&content));
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    footer.set_margin_top(10);
+    footer.set_margin_bottom(16);
+    footer.set_margin_start(24);
+    footer.set_margin_end(24);
+    let skip_button = gtk::Button::with_label("Skip");
+    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    let back_button = gtk::Button::with_label("Back");
+    let next_button = gtk::Button::with_label("Next");
+    next_button.add_css_class("suggested-action");
+    footer.append(&skip_button);
+    footer.append(&spacer);
+    footer.append(&back_button);
+    footer.append(&next_button);
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(&toolbar);
+    root.append(&footer);
+    dialog.set_child(Some(&root));
+
+    render_guide_card(
+        0,
+        &progress,
+        &title,
+        &summary,
+        &details,
+        &back_button,
+        &next_button,
+    );
+    let index = Rc::new(Cell::new(0usize));
+    {
+        let dialog_close = dialog.clone();
+        skip_button.connect_clicked(move |_| {
+            dialog_close.close();
+        });
+    }
+    {
+        let idx = Rc::clone(&index);
+        let p = progress.clone();
+        let t = title.clone();
+        let s = summary.clone();
+        let d = details.clone();
+        let b = back_button.clone();
+        let n = next_button.clone();
+        back_button.connect_clicked(move |_| {
+            let current = idx.get();
+            if current > 0 {
+                let next_index = current - 1;
+                idx.set(next_index);
+                render_guide_card(next_index, &p, &t, &s, &d, &b, &n);
+            }
+        });
+    }
+    {
+        let idx = Rc::clone(&index);
+        let dialog_next = dialog.clone();
+        let p = progress.clone();
+        let t = title.clone();
+        let s = summary.clone();
+        let d = details.clone();
+        let b = back_button.clone();
+        let n = next_button.clone();
+        next_button.connect_clicked(move |_| {
+            let current = idx.get();
+            if current + 1 >= GUIDE_STEPS.len() {
+                dialog_next.close();
+            } else {
+                let next_index = current + 1;
+                idx.set(next_index);
+                render_guide_card(next_index, &p, &t, &s, &d, &b, &n);
+            }
+        });
+    }
+    {
+        let ctx_closed = Rc::clone(ctx);
+        dialog.connect_closed(move |_| {
+            ctx_closed.dialog_open.set(false);
+            persist_state_update(&ctx_closed, |state| {
+                state.complete_tutorial();
+                if first_run {
+                    state.mark_version_seen(current_version());
+                }
+            });
+        });
+    }
+    dialog.present(Some(&ctx.ui.window));
+}
+
+fn present_launch_prompts(ctx: &Rc<Ctx>) {
+    let version = current_version();
+    let (needs_tutorial, needs_whats_new) = {
+        let s = ctx.s.borrow();
+        (
+            s.persisted.needs_tutorial(version),
+            s.persisted.needs_whats_new(version),
+        )
+    };
+    if needs_tutorial {
+        show_guide_dialog(ctx, true);
+    } else if needs_whats_new {
+        show_whats_new_dialog(ctx, true);
+    }
+}
+
+fn spawn_detached(program: &str, args: &[String]) -> Result<(), String> {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("{program}: {err}"))
+}
+
+fn launch_app(ctx: &Rc<Ctx>, uid: &str) {
+    let Some(app) = ctx.app_by_uid(uid) else {
+        return;
+    };
+    if !matches!(app.app_type, AppType::Gui | AppType::Hybrid) {
+        toast(ctx, "Only GUI applications can be launched — use Copy Command for CLI tools");
+        return;
+    }
+    if let Some(desktop) = app.desktop_file.as_ref() {
+        if let Some(stem) = desktop.file_stem().and_then(|stem| stem.to_str()) {
+            if spawn_detached("gtk-launch", &[stem.to_string()]).is_ok() {
+                toast(ctx, &format!("Launched {}", app.name));
+                return;
+            }
+        }
+        if spawn_detached(
+            "gio",
+            &["launch".to_string(), desktop.display().to_string()],
+        )
+        .is_ok()
+        {
+            toast(ctx, &format!("Launched {}", app.name));
+            return;
+        }
+    }
+    if let Some(exec) = app.exec_path.as_deref().filter(|path| !path.trim().is_empty()) {
+        if spawn_detached(exec, &[]).is_ok() {
+            toast(ctx, &format!("Launched {}", app.name));
+            return;
+        }
+    }
+    toast_high(ctx, &format!("Could not launch {}", app.name));
+}
+
+fn open_data_folder(ctx: &Rc<Ctx>, uid: &str) {
+    let Some(app) = ctx.app_by_uid(uid) else {
+        return;
+    };
+    let Some(path) = app_data_paths(&app).into_iter().find(|path| path.exists()) else {
+        toast(ctx, &format!("No data or config folder detected for {}", app.name));
+        return;
+    };
+    let target = if path.is_dir() {
+        path
+    } else {
+        path.parent().map(PathBuf::from).unwrap_or(path)
+    };
+    let target_arg = target.display().to_string();
+    if spawn_detached("xdg-open", &[target_arg.clone()]).is_ok()
+        || spawn_detached("gio", &["open".to_string(), target_arg]).is_ok()
+    {
+        toast(ctx, &format!("Opened {}", target.display()));
+    } else {
+        toast_high(ctx, &format!("Could not open {}", target.display()));
+    }
+}
+
+fn copy_app_command(ctx: &Rc<Ctx>, uid: &str) {
+    let Some(app) = ctx.app_by_uid(uid) else {
+        return;
+    };
+    let text = if let Some(info) = app.update_info.as_ref() {
+        if !info.update_cmd.is_empty() {
+            Some(shell_join(&info.update_cmd))
+        } else {
+            app.uninstall_display()
+        }
+    } else {
+        app.uninstall_display()
+    };
+    match text {
+        Some(command) => ctx.copy_text(&command),
+        None => toast(ctx, "No update or uninstall command is available"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2147,12 +3757,16 @@ fn tail_chars(text: &str, max: usize) -> String {
 }
 
 fn show_help(ctx: &Rc<Ctx>) {
+    if ctx.dialog_open.get() {
+        return;
+    }
+    ctx.dialog_open.set(true);
     // Built from standard Adwaita 1.5 widgets so the GUI also runs on distros
     // that ship libadwaita 1.5/1.6/1.7 (for example Ubuntu 24.04).
     let dialog = adw::Dialog::builder()
         .title("Keyboard Shortcuts")
-        .content_width(470)
-        .content_height(600)
+        .content_width(500)
+        .content_height(660)
         .build();
 
     let toolbar = adw::ToolbarView::new();
@@ -2163,12 +3777,17 @@ fn show_help(ctx: &Rc<Ctx>) {
     page.set_margin_top(12);
     page.set_margin_bottom(24);
 
-    let groups: [(&str, &[(&str, &str)]); 2] = [
+    let groups: [(&str, &[(&str, &str)]); 3] = [
         (
             "Application",
             &[
                 ("Search applications", "<Control>f"),
                 ("Rescan applications", "F5"),
+                ("Check for updates", "<Control>u"),
+                ("Update All", "<Control><Shift>u"),
+                ("Save snapshot", "<Control>s"),
+                ("View snapshot diff", "<Control>d"),
+                ("Preferences", "<Control>comma"),
                 ("Toggle sidebar", "F9"),
                 ("Uninstall selected application", "<Control>Delete"),
                 ("Export visible applications as JSON", "<Control>e"),
@@ -2184,6 +3803,16 @@ fn show_help(ctx: &Rc<Ctx>) {
                 ("Move selection down", "Down"),
                 ("Open uninstall preview", "Return"),
                 ("Close search or dialog", "Escape"),
+            ],
+        ),
+        (
+            "Menus",
+            &[
+                ("Save Snapshot", "Main menu"),
+                ("View Diff", "Main menu"),
+                ("Export Reinstall Script", "Main menu"),
+                ("What's New", "Main menu"),
+                ("Quick Guide / Tutorial", "Main menu"),
             ],
         ),
     ];
@@ -2204,6 +3833,10 @@ fn show_help(ctx: &Rc<Ctx>) {
 
     toolbar.set_content(Some(&page));
     dialog.set_child(Some(&toolbar));
+    let ctx_closed = Rc::clone(ctx);
+    dialog.connect_closed(move |_| {
+        ctx_closed.dialog_open.set(false);
+    });
     dialog.present(Some(&ctx.ui.window));
 }
 

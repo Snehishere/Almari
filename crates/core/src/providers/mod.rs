@@ -20,7 +20,9 @@ pub mod snap;
 pub mod zypper;
 
 use crate::exec::{CommandOutput, CommandRunner, ExecError, SystemRunner, DEFAULT_TIMEOUT};
-use crate::model::{InstalledApp, SourceKind};
+use crate::model::{InstalledApp, SourceKind, UpdateInfo};
+use std::collections::HashMap;
+use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use thiserror::Error;
@@ -106,7 +108,17 @@ pub trait AppSource: Send + Sync {
     /// Queries currently installed user-facing applications. Must not include
     /// transitive dependencies or installation history.
     fn scan(&self) -> Result<Vec<InstalledApp>, ProviderError>;
+
+    /// Read-only check for available updates, keyed by canonical UID or raw
+    /// provider package ID. Providers without an update mechanism return an
+    /// empty map (graceful).
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        Ok(HashMap::new())
+    }
 }
+
+/// Strict timeout for read-only update checks.
+pub const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A provider together with the source kind used for reporting and errors.
 pub struct ProviderEntry {
@@ -169,6 +181,17 @@ pub fn provider_entry_for(
     all_providers_with_runner(runner)
         .into_iter()
         .find(|entry| entry.source == source)
+}
+
+/// Run a read-only update check command with the strict 15s timeout.
+pub(crate) fn run_update_check(
+    runner: &dyn CommandRunner,
+    provider: &str,
+    argv: &[String],
+) -> Result<CommandOutput, ProviderError> {
+    runner
+        .run(argv, UPDATE_CHECK_TIMEOUT)
+        .map_err(|err| ProviderError::from_exec(provider, err))
 }
 
 /// Run a provider command, converting transport errors into [`ProviderError`].

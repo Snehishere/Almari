@@ -11,21 +11,50 @@
 //!   removal with protected-package gating and post-removal verification.
 
 pub mod cache;
+pub mod changelog;
+pub mod config;
+pub mod data_paths;
 pub mod dedupe;
 pub mod desktop;
 pub mod exec;
+pub mod export;
 pub mod filter;
+pub mod guide;
 pub mod model;
 pub mod paths;
 pub mod providers;
+pub mod self_update;
+pub mod snapshot;
+pub mod state;
 pub mod uninstall;
+pub mod update;
 
+pub use changelog::{current_version, format_for_version, format_latest, latest_release, ReleaseNotes};
+pub use config::{load_config, save_config, AlmariConfig};
 pub use dedupe::{deduplicate, normalize_match_key, OwnershipIndex};
-pub use filter::Filter;
+pub use export::{export_inventory, ExportFormat};
+pub use filter::{sort_apps, Filter, SortKey};
+pub use guide::{GuideStep, GUIDE_STEPS};
 pub use model::{
-    shell_join, AppType, InstalledApp, SourceKind, UninstallPlan, UninstallResult,
+    shell_join, size_to_bytes, AppType, InstalledApp, SourceKind, UninstallImpact, UninstallPlan,
+    UninstallResult, UpdateInfo,
 };
-pub use uninstall::{build_uninstall_plan, execute_uninstall};
+pub use self_update::{
+    apply_self_update, check_self_update, detect_install_method, InstallMethod, SelfUpdateError,
+    SelfUpdateOutcome, SelfUpdateStatus,
+};
+pub use snapshot::{
+    diff_snapshot_against_current, diff_snapshots, list_snapshots, resolve_snapshot,
+    save_snapshot, Snapshot, SnapshotDiff, SnapshotEntry,
+};
+pub use state::{load_state, save_state, AlmariState, LaunchAction};
+pub use uninstall::{
+    build_uninstall_plan, execute_uninstall, execute_uninstall_with_options,
+};
+pub use update::{
+    build_update_all_plan, build_update_plan, check_all_updates, execute_update,
+    execute_update_all, UpdateAllPlan, UpdateCheckReport, UpdateGroup, UpdatePlan, UpdateResult,
+};
 
 use crate::exec::{CommandRunner, SystemRunner};
 use crate::providers::ProviderReport;
