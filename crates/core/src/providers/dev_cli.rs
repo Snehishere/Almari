@@ -4,9 +4,10 @@
 //! noise, so discovery is a single command per tool plus tolerant parsing of
 //! the documented output format.
 
-use super::{run, run_checked, AppSource, ProviderError};
+use super::{run, run_checked, run_update_check, AppSource, ProviderError};
 use crate::exec::{argv, find_in_path, is_executable_file, CommandRunner, SystemRunner};
-use crate::model::{AppType, InstalledApp, SourceKind};
+use crate::model::{AppType, InstalledApp, SourceKind, UpdateInfo};
+use crate::update::make_update_info;
 use crate::paths::home_dir;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -54,6 +55,68 @@ impl AppSource for CargoProvider {
         )?;
         Ok(build_cargo_apps(&parse_cargo_install_list(&output.stdout)))
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        // `cargo install-update -l` comes from the optional cargo-update
+        // helper; when it is absent or fails we degrade gracefully to "no
+        // updates known" instead of surfacing an error.
+        let command = argv("cargo", &["install-update", "-l"]);
+        match run_update_check(self.runner.as_ref(), "cargo", &command) {
+            Ok(output) => {
+                if output.success || !output.stdout.trim().is_empty() {
+                    Ok(parse_cargo_install_update_list(&output.stdout))
+                } else {
+                    Ok(HashMap::new())
+                }
+            }
+            Err(ProviderError::Timeout { .. }) => Err(ProviderError::Timeout {
+                provider: "cargo".to_string(),
+                seconds: crate::providers::UPDATE_CHECK_TIMEOUT.as_secs(),
+            }),
+            Err(_) => Ok(HashMap::new()),
+        }
+    }
+}
+
+/// Parse the table printed by `cargo install-update -l`:
+///
+/// ```text
+/// Package  Installed  Latest  Needs update
+/// bat      0.26.1     0.27.0  Yes
+/// ```
+pub fn parse_cargo_install_update_list(output: &str) -> HashMap<String, UpdateInfo> {
+    let mut updates = HashMap::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with('-')
+            || line.starts_with("Polling")
+            || line.starts_with("Fetching")
+        {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 3 {
+            continue;
+        }
+        let name = tokens[0];
+        if name.eq_ignore_ascii_case("Package") || name.eq_ignore_ascii_case("Name") {
+            continue;
+        }
+        let installed = tokens[1].trim_start_matches('v');
+        let latest = tokens[2].trim_start_matches('v');
+        let needs_update = tokens
+            .get(3)
+            .map(|value| value.eq_ignore_ascii_case("yes"))
+            .unwrap_or_else(|| latest != installed);
+        if !needs_update || latest.is_empty() {
+            continue;
+        }
+        if let Some(info) = make_update_info(SourceKind::Cargo, name, installed, latest, &[]) {
+            updates.insert(name.to_string(), info);
+        }
+    }
+    updates
 }
 
 /// One crate from `cargo install --list`.
@@ -200,6 +263,86 @@ impl AppSource for PipxProvider {
         )?;
         Ok(build_pipx_apps(&parse_pipx_short(&output.stdout)))
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        // pipx has no built-in "outdated" command, so read the installed
+        // tools from `pipx list --json` and compare each against the PyPI
+        // JSON API via curl. Everything is best-effort: missing curl, no
+        // network, parse failures or timeouts degrade to "no updates known".
+        let command = argv("pipx", &["list", "--json"]);
+        let output = match run_update_check(self.runner.as_ref(), "pipx", &command) {
+            Ok(output) if output.success => output,
+            Ok(_) | Err(_) => return Ok(HashMap::new()),
+        };
+        let entries = match parse_pipx_json(&output.stdout) {
+            Ok(entries) => entries,
+            Err(_) => return Ok(HashMap::new()),
+        };
+        if entries.is_empty() || !crate::exec::command_exists("curl") {
+            return Ok(HashMap::new());
+        }
+        let mut updates = HashMap::new();
+        for entry in entries.iter().take(64) {
+            let Some(current) = entry.version.as_deref().filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            if !entry
+                .package_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                continue;
+            }
+            let url = format!(
+                "https://pypi.org/pypi/{}/json",
+                entry.package_name
+            );
+            let curl = vec![
+                "curl".to_string(),
+                "-fsSL".to_string(),
+                "--max-time".to_string(),
+                "8".to_string(),
+                url,
+            ];
+            let Ok(response) = self
+                .runner
+                .run(&curl, std::time::Duration::from_secs(8))
+            else {
+                continue;
+            };
+            if !response.success {
+                continue;
+            }
+            let Some(latest) = parse_pypi_latest_version(&response.stdout) else {
+                continue;
+            };
+            if latest == current {
+                continue;
+            }
+            if let Some(info) = make_update_info(
+                SourceKind::Pipx,
+                &entry.venv,
+                current,
+                latest,
+                &[],
+            ) {
+                updates.insert(entry.venv.clone(), info);
+            }
+        }
+        Ok(updates)
+    }
+}
+
+/// Extract `info.version` from the PyPI JSON API payload.
+pub fn parse_pypi_latest_version(json: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    value
+        .get("info")
+        .and_then(|info| info.get("version"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|version| !version.is_empty())
+        .map(str::to_string)
 }
 
 /// One pipx-managed virtual environment / tool.
@@ -413,6 +556,65 @@ impl AppSource for NpmProvider {
             }
         }
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        let command = argv("npm", &["outdated", "-g", "--json"]);
+        match run_update_check(self.runner.as_ref(), "npm", &command) {
+            Ok(output) => {
+                // npm exits 1 when outdated packages exist; the JSON on stdout
+                // is still valid.
+                if output.stdout.trim().is_empty() {
+                    if output.success || output.exit_code == Some(1) {
+                        Ok(HashMap::new())
+                    } else if output.stderr.trim().is_empty() {
+                        Ok(HashMap::new())
+                    } else {
+                        Err(ProviderError::command("npm", &output))
+                    }
+                } else {
+                    parse_npm_outdated_json(&output.stdout)
+                        .map_err(|err| ProviderError::parse("npm", err))
+                }
+            }
+            Err(err) if err.is_missing_program() => Ok(HashMap::new()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Parse `npm outdated -g --json`:
+///
+/// ```json
+/// {"typescript": {"current": "5.4.0", "wanted": "5.5.0", "latest": "5.6.2"}}
+/// ```
+pub fn parse_npm_outdated_json(output: &str) -> Result<HashMap<String, UpdateInfo>, String> {
+    let value: Value = serde_json::from_str(output).map_err(|err| err.to_string())?;
+    let Some(object) = value.as_object() else {
+        return Err("expected a JSON object of outdated packages".to_string());
+    };
+    let mut updates = HashMap::new();
+    for (name, info) in object {
+        if name.is_empty() || matches!(name.as_str(), "npm" | "corepack") {
+            continue;
+        }
+        let current = info
+            .get("current")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let available = info
+            .get("latest")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .or_else(|| info.get("wanted").and_then(Value::as_str))
+            .unwrap_or("");
+        if available.is_empty() || available == current {
+            continue;
+        }
+        if let Some(update) = make_update_info(SourceKind::Npm, name, current, available, &[]) {
+            updates.insert(name.clone(), update);
+        }
+    }
+    Ok(updates)
 }
 
 /// One globally installed npm package.
@@ -574,6 +776,70 @@ impl AppSource for HomebrewProvider {
             .map(Path::to_path_buf);
         Ok(build_brew_apps(&rows, &program, prefix.as_deref()))
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        let program = brew_program().unwrap_or_else(|| "brew".to_string());
+        let command = vec![
+            program,
+            "outdated".to_string(),
+            "--json=v2".to_string(),
+        ];
+        match run_update_check(self.runner.as_ref(), "brew", &command) {
+            Ok(output) => {
+                if output.stdout.trim().is_empty() {
+                    if output.success || output.stderr.trim().is_empty() {
+                        Ok(HashMap::new())
+                    } else {
+                        Err(ProviderError::command("brew", &output))
+                    }
+                } else {
+                    parse_brew_outdated_json(&output.stdout)
+                        .map_err(|err| ProviderError::parse("brew", err))
+                }
+            }
+            Err(err) if err.is_missing_program() => Ok(HashMap::new()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Parse `brew outdated --json=v2`:
+///
+/// ```json
+/// {"formulae": [{"name": "bat", "installed_versions": ["0.26.1"], "current_version": "0.27.0"}], "casks": []}
+/// ```
+pub fn parse_brew_outdated_json(output: &str) -> Result<HashMap<String, UpdateInfo>, String> {
+    let value: Value = serde_json::from_str(output).map_err(|err| err.to_string())?;
+    let Some(formulae) = value
+        .get("formulae")
+        .and_then(Value::as_array)
+        .or_else(|| value.as_array())
+    else {
+        return Ok(HashMap::new());
+    };
+    let mut updates = HashMap::new();
+    for formula in formulae {
+        let Some(name) = formula.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let current = formula
+            .get("installed_versions")
+            .and_then(Value::as_array)
+            .and_then(|versions| versions.first())
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let available = formula
+            .get("current_version")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if name.is_empty() || available.is_empty() {
+            continue;
+        }
+        if let Some(info) = make_update_info(SourceKind::Homebrew, name, current, available, &[]) {
+            updates.insert(name.to_string(), info);
+        }
+    }
+    Ok(updates)
 }
 
 impl HomebrewProvider {
@@ -786,6 +1052,14 @@ mod tests {
     }
 
     #[test]
+    fn parses_pypi_latest_version() {
+        let json = r#"{"info":{"name":"black","version":"25.1.0"},"releases":{}}"#;
+        assert_eq!(parse_pypi_latest_version(json).as_deref(), Some("25.1.0"));
+        assert_eq!(parse_pypi_latest_version("{\"info\":{}}"), None);
+        assert_eq!(parse_pypi_latest_version("not json"), None);
+    }
+
+    #[test]
     fn parses_pipx_short_fallback() {
         let output = include_str!("../../tests/fixtures/pipx_list_short.txt");
         let entries = parse_pipx_short(output);
@@ -993,4 +1267,42 @@ mod tests {
         );
         assert_eq!(apps[0].app_type, AppType::Cli);
     }
+    #[test]
+    fn parses_cargo_install_update_table() {
+        let fixture = include_str!("../../tests/fixtures/cargo_install_update_list.txt");
+        let updates = parse_cargo_install_update_list(fixture);
+        let bat = updates.get("bat").expect("bat update");
+        assert_eq!(bat.current_version, "0.26.1");
+        assert_eq!(bat.available_version, "0.27.0");
+        assert_eq!(bat.update_cmd, vec!["cargo", "install", "bat"]);
+        assert!(!updates.contains_key("ripgrep"));
+        assert_eq!(updates.len(), 1);
+    }
+
+    #[test]
+    fn parses_npm_outdated_json() {
+        let fixture = include_str!("../../tests/fixtures/npm_outdated.json");
+        let updates = parse_npm_outdated_json(fixture).unwrap();
+        let ts = updates.get("typescript").expect("typescript update");
+        assert_eq!(ts.current_version, "5.4.0");
+        assert_eq!(ts.available_version, "5.6.2");
+        assert_eq!(ts.update_cmd, vec!["npm", "update", "-g", "typescript"]);
+        assert!(updates.contains_key("@angular/cli"));
+        assert_eq!(updates.len(), 2);
+        assert!(parse_npm_outdated_json("not json").is_err());
+    }
+
+    #[test]
+    fn parses_brew_outdated_json() {
+        let fixture = include_str!("../../tests/fixtures/brew_outdated.json");
+        let updates = parse_brew_outdated_json(fixture).unwrap();
+        let bat = updates.get("bat").expect("bat update");
+        assert_eq!(bat.current_version, "0.26.1");
+        assert_eq!(bat.available_version, "0.27.0");
+        assert_eq!(bat.update_cmd, vec!["brew", "upgrade", "bat"]);
+        assert_eq!(updates.len(), 2);
+        assert!(updates.contains_key("ripgrep"));
+        assert!(parse_brew_outdated_json("{broken").is_err());
+    }
+
 }

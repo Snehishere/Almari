@@ -27,6 +27,36 @@ pub fn xdg_cache_home() -> PathBuf {
     absolute_env_path("XDG_CACHE_HOME").unwrap_or_else(|| home_dir().join(".cache"))
 }
 
+/// `$XDG_STATE_HOME` or `~/.local/state`.
+pub fn xdg_state_home() -> PathBuf {
+    absolute_env_path("XDG_STATE_HOME").unwrap_or_else(|| home_dir().join(".local/state"))
+}
+
+/// Configuration directory: `$XDG_CONFIG_HOME/almari`.
+pub fn config_dir() -> PathBuf {
+    xdg_config_home().join("almari")
+}
+
+/// Config file: `$XDG_CONFIG_HOME/almari/config.toml`.
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.toml")
+}
+
+/// Persistent state directory: `$XDG_STATE_HOME/almari`.
+pub fn state_dir() -> PathBuf {
+    xdg_state_home().join("almari")
+}
+
+/// Persistent state file: `$XDG_STATE_HOME/almari/state.json`.
+pub fn state_path() -> PathBuf {
+    state_dir().join("state.json")
+}
+
+/// Snapshot directory: `$XDG_DATA_HOME/almari/snapshots`.
+pub fn snapshot_dir() -> PathBuf {
+    xdg_data_home().join("almari/snapshots")
+}
+
 /// `$XDG_DATA_DIRS`, defaulting to `/usr/local/share:/usr/share`.
 pub fn xdg_data_dirs() -> Vec<PathBuf> {
     match env::var_os("XDG_DATA_DIRS") {

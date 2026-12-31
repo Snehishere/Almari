@@ -1,9 +1,10 @@
 //! DNF / RPM provider (Fedora, RHEL, Alma, Rocky) with an rpm-ostree layer
 //! fallback for immutable Fedora Silverblue / Bazzite / SteamOS systems.
 
-use super::{strip_ansi, AppSource, ProviderError};
+use super::{run_update_check, strip_ansi, AppSource, ProviderError};
 use crate::exec::{argv, CommandRunner, ExecError, SystemRunner};
-use crate::model::{AppType, InstalledApp, SourceKind};
+use crate::model::{AppType, InstalledApp, SourceKind, UpdateInfo};
+use crate::update::make_update_info;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -97,6 +98,85 @@ impl AppSource for DnfProvider {
             ProviderError::unavailable("dnf", "neither dnf, dnf5 nor rpm-ostree was found")
         }))
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        for program in ["dnf", "dnf5"] {
+            let command = argv(program, &["check-update", "--quiet"]);
+            match run_update_check(self.runner.as_ref(), "dnf", &command) {
+                Ok(output) => {
+                    // dnf exits 100 when updates are available and 0 when the
+                    // system is up to date.
+                    if output.exit_code == Some(100)
+                        || output.success
+                        || !output.stdout.trim().is_empty()
+                    {
+                        return Ok(parse_dnf_check_update(&output.stdout));
+                    }
+                    if output.stderr.trim().is_empty() {
+                        return Ok(HashMap::new());
+                    }
+                    return Err(ProviderError::command("dnf", &output));
+                }
+                Err(err) if err.is_missing_program() => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        // Missing dnf on an rpm-ostree system is not an update-check failure.
+        Ok(HashMap::new())
+    }
+}
+
+/// Parse the rows printed by `dnf check-update --quiet`:
+///
+/// ```text
+/// bat.x86_64          0.27.0-1.fc45  updates
+/// firefox.x86_64      134.0-1.fc45   updates
+/// ```
+///
+/// dnf's `check-update` does not print the installed version, so
+/// `current_version` is left empty and filled in from the scanned inventory by
+/// [`crate::update::apply_update_map`].
+pub fn parse_dnf_check_update(output: &str) -> HashMap<String, UpdateInfo> {
+    let mut updates = HashMap::new();
+    for raw_line in strip_ansi(output).lines() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with("Last metadata")
+            || line.starts_with("Security:")
+            || line.starts_with("Obsoleting")
+            || line.starts_with("Update")
+            || line.starts_with("Loading")
+        {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 2 {
+            continue;
+        }
+        let raw_name = tokens[0];
+        if raw_name.starts_with('-')
+            || raw_name.contains(':')
+            || raw_name.contains('/')
+            || raw_name.eq_ignore_ascii_case("package")
+        {
+            continue;
+        }
+        let name = strip_rpm_arch(raw_name);
+        if !is_valid_package_name(&name) {
+            continue;
+        }
+        let available = tokens[1].trim();
+        if available.is_empty()
+            || available.starts_with('-')
+            || !available.chars().any(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        if let Some(info) = make_update_info(SourceKind::Dnf, &name, "", available, &[]) {
+            updates.insert(name, info);
+        }
+    }
+    updates
 }
 
 fn is_valid_package_name(name: &str) -> bool {
@@ -343,6 +423,22 @@ Operation aborted by the user.
             parse_dnf_removals(output),
             vec!["bat", "libgit2_1.9", "libssh2"]
         );
+    }
+
+    #[test]
+    fn parses_check_update_rows_with_arch_suffixes() {
+        let fixture = include_str!("../../tests/fixtures/dnf_check_update.txt");
+        let updates = parse_dnf_check_update(fixture);
+        let bat = updates.get("bat").expect("bat update");
+        assert_eq!(bat.available_version, "0.27.0-1.fc45");
+        assert_eq!(
+            bat.update_cmd,
+            vec!["pkexec", "dnf", "upgrade", "-y", "bat"]
+        );
+        assert!(bat.requires_elevation);
+        assert!(!bat.is_userspace);
+        assert!(updates.contains_key("firefox"));
+        assert_eq!(updates.len(), 2);
     }
 
     #[test]

@@ -4,10 +4,11 @@
 //! packages), optionally subtracts members of the `base` / `base-devel`
 //! groups, and enriches the rows with a batched `pacman -Qi` call.
 
-use super::{run, run_checked, AppSource, ProviderError};
+use super::{run, run_checked, run_update_check, AppSource, ProviderError};
 use crate::exec::{argv, CommandRunner, SystemRunner};
-use crate::model::{AppType, InstalledApp, SourceKind};
-use std::collections::HashSet;
+use crate::model::{AppType, InstalledApp, SourceKind, UpdateInfo};
+use crate::update::make_update_info;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub struct PacmanProvider {
@@ -78,6 +79,7 @@ impl AppSource for PacmanProvider {
                 .with_app_type(AppType::Cli)
                 .with_optional_version(meta.and_then(|m| m.version.clone()))
                 .with_optional_description(meta.and_then(|m| m.description.clone()))
+                .with_optional_install_date(meta.and_then(|m| m.install_date.clone()))
                 .with_origin("pacman (explicit)")
                 .with_uninstall(vec![
                     "pkexec".to_string(),
@@ -99,6 +101,74 @@ impl AppSource for PacmanProvider {
         }
         Ok(apps)
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        // Prefer `checkupdates` from pacman-contrib (works without touching
+        // the sync database); fall back to the read-only `pacman -Qu`.
+        let primary = run_update_check(self.runner.as_ref(), "checkupdates", &argv("checkupdates", &[]));
+        let use_fallback = match primary {
+            Ok(output) => {
+                if output.success && !output.stdout.trim().is_empty() {
+                    return Ok(parse_pacman_updates(&output.stdout));
+                }
+                // checkupdates exits 2 when there are no updates.
+                if output.exit_code == Some(0) || output.exit_code == Some(2) {
+                    return Ok(HashMap::new());
+                }
+                true
+            }
+            Err(err) if err.is_missing_program() => true,
+            Err(err) => return Err(err),
+        };
+        if !use_fallback {
+            return Ok(HashMap::new());
+        }
+
+        let command = argv("pacman", &["-Qu"]);
+        match run_update_check(self.runner.as_ref(), "pacman", &command) {
+            Ok(output) => {
+                if output.success || !output.stdout.trim().is_empty() {
+                    Ok(parse_pacman_updates(&output.stdout))
+                } else if output.exit_code == Some(1) && output.stderr.trim().is_empty() {
+                    // `pacman -Qu` exits 1 with no output when up to date.
+                    Ok(HashMap::new())
+                } else {
+                    Err(ProviderError::command("pacman", &output))
+                }
+            }
+            Err(err) if err.is_missing_program() => Ok(HashMap::new()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Parse `checkupdates` / `pacman -Qu` rows:
+///
+/// ```text
+/// firefox 133.0-1 -> 134.0-1
+/// ```
+pub fn parse_pacman_updates(output: &str) -> HashMap<String, UpdateInfo> {
+    let mut updates = HashMap::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("::") || line.starts_with("==>") {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 4 || tokens[2] != "->" {
+            continue;
+        }
+        let name = tokens[0];
+        if name.starts_with('-') || name.contains('/') {
+            continue;
+        }
+        let old = tokens[1];
+        let new = tokens[3];
+        if let Some(info) = make_update_info(SourceKind::Pacman, name, old, new, &[]) {
+            updates.insert(name.to_string(), info);
+        }
+    }
+    updates
 }
 
 /// Parse `pacman -Qqe` output: one explicit package name per line.
@@ -133,6 +203,7 @@ pub struct PacmanInfo {
     pub name: String,
     pub version: Option<String>,
     pub description: Option<String>,
+    pub install_date: Option<String>,
 }
 
 /// Parse the blocks printed by `pacman -Qi` (English labels under `LC_ALL=C`).
@@ -169,6 +240,11 @@ pub fn parse_pacman_qi(output: &str) -> Vec<PacmanInfo> {
             "Description" => {
                 if !value.is_empty() && value != "None" {
                     current.description = Some(value.to_string());
+                }
+            }
+            "Install Date" => {
+                if !value.is_empty() && value != "None" {
+                    current.install_date = Some(value.to_string());
                 }
             }
             _ => {}
@@ -229,6 +305,21 @@ mod tests {
         assert_eq!(rows[0].description.as_deref(), Some("Fast, Private & Safe Web Browser"));
         assert_eq!(rows[1].name, "vim");
         assert_eq!(rows[2].description.as_deref(), Some("Command line editor"));
+    }
+
+    #[test]
+    fn parses_update_rows_from_checkupdates_and_pacman_qu() {
+        let fixture = include_str!("../../tests/fixtures/pacman_updates.txt");
+        let updates = parse_pacman_updates(fixture);
+        let firefox = updates.get("firefox").expect("firefox update");
+        assert_eq!(firefox.current_version, "133.0-1");
+        assert_eq!(firefox.available_version, "134.0-1");
+        assert_eq!(
+            firefox.update_cmd,
+            vec!["pkexec", "pacman", "-S", "--needed", "--noconfirm", "firefox"]
+        );
+        assert!(updates.contains_key("linux"));
+        assert_eq!(updates.len(), 2);
     }
 
     #[test]

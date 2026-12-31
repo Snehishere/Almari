@@ -42,6 +42,20 @@
   </provides>
   <launchable type="desktop-id">almari.desktop</launchable>
   <releases>
+    <release version="0.2.0" date="2026-12-31">
+      <description>
+        <p>Updates, pinning, snapshots, smarter cleanup and a built-in guide.</p>
+        <ul>
+          <li>Per-provider update checking with single updates and grouped Update All</li>
+          <li>Pin apps to skip them during Update All, plus safe opt-in auto-updates</li>
+          <li>Almari self-updater with SHA-256 verification and package-manager upgrade commands</li>
+          <li>Offline What's New notes and a skippable 4-card Quick Guide</li>
+          <li>Reverse-dependency uninstall previews and opt-in user data cleanup via Trash</li>
+          <li>Snapshots, diff, JSON/CSV/Markdown export and executable reinstall scripts</li>
+          <li>Smart filtering/sorting, Distrobox container context, and orphaned entry cleanup</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-28">
       <description>
         <p>First public release.</p>

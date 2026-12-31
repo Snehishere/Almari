@@ -67,6 +67,14 @@ pub fn app_from_desktop_entry(entry: &DesktopEntry) -> InstalledApp {
     if let Some(exec_path) = entry.resolved_exec_path() {
         app = app.with_exec_path(exec_path);
     }
+    if let Some(reason) = desktop::orphaned_desktop_reason(entry) {
+        app = app
+            .with_broken(reason)
+            .with_uninstall(crate::paths::trash_argv(&[entry
+                .path
+                .to_string_lossy()
+                .into_owned()]));
+    }
     app
 }
 
@@ -153,6 +161,33 @@ mod tests {
         assert!(!zen.can_uninstall());
         assert!(zen.icon_name.is_some());
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn orphaned_desktop_entry_is_flagged_and_trashable_without_elevation() {
+        let root = unique_temp_dir("orphan");
+        let user_dir = root.join("applications");
+        std::fs::create_dir_all(&user_dir).unwrap();
+        let desktop_path = user_dir.join("gone-app.desktop");
+        std::fs::write(
+            &desktop_path,
+            "[Desktop Entry]\nType=Application\nName=Gone App\nExec=/definitely/missing/Gone.AppImage %U\nIcon=gone\n",
+        )
+        .unwrap();
+        let provider = DesktopProvider::with_dirs(vec![user_dir.clone()]);
+        let apps = provider.scan().unwrap();
+        assert_eq!(apps.len(), 1);
+        let app = &apps[0];
+        assert_eq!(app.uid, "desktoponly:gone-app");
+        assert!(app.is_broken);
+        assert_eq!(
+            app.broken_reason.as_deref(),
+            Some("Target executable not found: /definitely/missing/Gone.AppImage")
+        );
+        assert!(app.can_uninstall());
+        assert_ne!(app.uninstall_cmd.first().map(String::as_str), Some("pkexec"));
+        assert!(app.uninstall_cmd.iter().any(|arg| arg.ends_with("gone-app.desktop")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

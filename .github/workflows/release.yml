@@ -109,6 +109,12 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          sha256sum almari-*.tar.gz almari_*_*.deb almari-*-1.*.rpm > SHA256SUMS
+          cat SHA256SUMS
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -116,5 +122,6 @@ jobs:
             dist/almari-*.tar.gz
             dist/almari_*_*.deb
             dist/almari-*-1.*.rpm
+            dist/SHA256SUMS
           fail_on_unmatched_files: true
           generate_release_notes: true

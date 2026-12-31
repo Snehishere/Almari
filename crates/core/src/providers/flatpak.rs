@@ -1,9 +1,10 @@
 //! Flatpak provider (`flatpak list --app`).
 
-use super::{run_capture_stdout, AppSource, ProviderError};
+use super::{run_capture_stdout, run_update_check, AppSource, ProviderError};
 use crate::exec::{argv, CommandRunner, SystemRunner};
-use crate::model::{AppType, InstalledApp, SourceKind};
-use std::collections::HashSet;
+use crate::model::{AppType, InstalledApp, SourceKind, UpdateInfo};
+use crate::update::make_update_info;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Preferred columns: the five fields from the original blueprint plus the
@@ -58,6 +59,114 @@ impl AppSource for FlatpakProvider {
             }
         }
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        // Check --system, --user, and every custom installation discovered
+        // from the installed app list (e.g. `fedora`). A scope that is not
+        // present on this host is skipped gracefully.
+        let mut installations = vec!["system".to_string(), "user".to_string()];
+        let discover = argv("flatpak", &["list", "--app", "--columns=installation"]);
+        if let Ok(output) = run_update_check(self.runner.as_ref(), "flatpak", &discover) {
+            if output.success || !output.stdout.trim().is_empty() {
+                for raw_line in output.stdout.lines() {
+                    let name = raw_line.trim();
+                    if name.is_empty()
+                        || name.eq_ignore_ascii_case("installation")
+                        || installations.iter().any(|known| known.eq_ignore_ascii_case(name))
+                    {
+                        continue;
+                    }
+                    installations.push(name.to_string());
+                }
+            }
+        }
+
+        let mut updates = HashMap::new();
+        let mut first_error: Option<ProviderError> = None;
+        let mut any_scope_checked = false;
+        for installation in &installations {
+            let scope_args = flatpak_scope_args_for_installation(installation);
+            let mut cmd = vec![
+                "flatpak".to_string(),
+                "remote-ls".to_string(),
+                "--updates".to_string(),
+                "--columns=application,version".to_string(),
+            ];
+            cmd.extend(scope_args.iter().cloned());
+            match run_update_check(self.runner.as_ref(), "flatpak", &cmd) {
+                Ok(output) => {
+                    if output.success || !output.stdout.trim().is_empty() {
+                        any_scope_checked = true;
+                        updates.extend(parse_flatpak_updates(&output.stdout, installation));
+                    }
+                }
+                Err(err) if err.is_missing_program() => return Ok(HashMap::new()),
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+            }
+        }
+        if !any_scope_checked {
+            if let Some(err) = first_error {
+                return Err(err);
+            }
+        }
+        Ok(updates)
+    }
+}
+
+/// Scope flags for a Flatpak installation name, matching the scan provider.
+fn flatpak_scope_args_for_installation(installation: &str) -> Vec<String> {
+    match installation.to_ascii_lowercase().as_str() {
+        "user" => vec!["--user".to_string()],
+        "system" => vec!["--system".to_string()],
+        _ => vec![format!("--installation={installation}")],
+    }
+}
+
+/// Parse `flatpak remote-ls --updates --columns=application,version` output
+/// for one installation scope into update records keyed by the same UID shape
+/// the scan provider produces (`flatpak:<id>` for system,
+/// `flatpak:<id>@<installation>` for user/custom scopes).
+pub fn parse_flatpak_updates(output: &str, installation: &str) -> HashMap<String, UpdateInfo> {
+    let scope_lower = installation.to_ascii_lowercase();
+    let scope_args = flatpak_scope_args_for_installation(installation);
+    let mut updates = HashMap::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = if line.contains('\t') {
+            line.split('\t').collect()
+        } else {
+            line.split_whitespace().collect()
+        };
+        let app_id = fields.first().copied().unwrap_or("").trim();
+        if app_id.is_empty()
+            || app_id.eq_ignore_ascii_case("application")
+            || app_id.eq_ignore_ascii_case("name")
+        {
+            continue;
+        }
+        let available = fields.get(1).copied().unwrap_or("").trim();
+        if available == "-" {
+            continue;
+        }
+        let Some(info) = make_update_info(SourceKind::Flatpak, app_id, "", available, &scope_args)
+        else {
+            continue;
+        };
+        let key = if scope_lower == "system" {
+            format!("flatpak:{app_id}")
+        } else {
+            format!("flatpak:{app_id}@{scope_lower}")
+        };
+        updates.insert(key, info);
+    }
+    updates
 }
 
 /// Parse the tab-separated output of
@@ -246,6 +355,58 @@ Example\torg.example.App\t1.1\tflathub\tsystem\n";
         let apps = parse_flatpak_list(dup);
         assert_eq!(apps[0].uid, "flatpak:org.example.App");
         assert_eq!(apps[1].uid, "flatpak:org.example.App@system#2");
+    }
+
+    #[test]
+    fn parses_update_rows_per_installation_scope() {
+        let fixture = include_str!("../../tests/fixtures/flatpak_updates.tsv");
+        let system = parse_flatpak_updates(fixture, "system");
+        let firefox = system.get("flatpak:org.mozilla.firefox").expect("firefox");
+        assert_eq!(firefox.available_version, "134.0");
+        assert_eq!(
+            firefox.update_cmd,
+            vec!["flatpak", "update", "-y", "--system", "org.mozilla.firefox"]
+        );
+        assert!(!firefox.is_userspace);
+
+        let user = parse_flatpak_updates(fixture, "user");
+        let user_app = user.get("flatpak:org.example.UserApp@user").expect("user app");
+        assert_eq!(
+            user_app.update_cmd,
+            vec!["flatpak", "update", "-y", "--user", "org.example.UserApp"]
+        );
+        assert!(user_app.is_userspace);
+
+        let custom = parse_flatpak_updates(fixture, "fedora");
+        let custom_app = custom.get("flatpak:org.example.Custom@fedora").expect("custom");
+        assert_eq!(
+            custom_app.update_cmd,
+            vec!["flatpak", "update", "-y", "--installation=fedora", "org.example.Custom"]
+        );
+    }
+
+    #[test]
+    fn check_updates_checks_user_system_and_custom_scopes() {
+        let (runner, calls) = mock(|argv| {
+            if argv.iter().any(|a| a == "list") {
+                Ok(out(argv, true, "system\nuser\nfedora\n"))
+            } else if argv.iter().any(|a| a == "--installation=fedora") {
+                Ok(out(argv, true, "org.example.Custom\t2.0\n"))
+            } else if argv.iter().any(|a| a == "--user") {
+                Ok(out(argv, true, "org.example.UserApp\t1.2\n"))
+            } else {
+                Ok(out(argv, true, "org.mozilla.firefox\t134.0\n"))
+            }
+        });
+        let provider = FlatpakProvider::with_runner(runner);
+        let updates = provider.check_updates().unwrap();
+        assert!(updates.contains_key("flatpak:org.mozilla.firefox"));
+        assert!(updates.contains_key("flatpak:org.example.UserApp@user"));
+        assert!(updates.contains_key("flatpak:org.example.Custom@fedora"));
+        let recorded = calls.lock().unwrap().clone();
+        assert!(recorded.iter().any(|a| a.iter().any(|x| x == "--user")));
+        assert!(recorded.iter().any(|a| a.iter().any(|x| x == "--system")));
+        assert!(recorded.iter().any(|a| a.iter().any(|x| x == "--installation=fedora")));
     }
 
     #[test]

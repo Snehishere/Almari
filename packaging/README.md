@@ -44,11 +44,13 @@ the tests, and produces:
 Release tarballs contain the three binaries, `almari.desktop`, `almari.svg`,
 `io.github.almari.Almari.metainfo.xml` and `LICENSE` at the archive root. The
 workflow installs a pinned nFPM release binary and uses `nfpm.yaml` to package
-the staged binaries.
+the staged binaries, then publishes a `SHA256SUMS` asset covering every tarball,
+`.deb` and `.rpm` (used by the built-in self-updater to verify downloads).
 
-The `v0.1.0` checksums are pinned in `aur/PKGBUILD` (both release tarballs) and
-`homebrew/almari.rb` (the tag source archive). When releasing a new version,
-update those checksums from the new release assets and archive.
+The `v0.2.0` checksums in `aur/PKGBUILD` (both release tarballs) and
+`homebrew/almari.rb` (the tag source archive) are intentional `SKIP` placeholders
+until the `v0.2.0` release assets exist. When releasing, replace them with the
+digests from the release `SHA256SUMS` asset and the tag source archive.
 
 ## Arch Linux AUR — `aur/PKGBUILD`
 
@@ -114,8 +116,8 @@ Used by the release workflow after staging binaries into `dist/stage/`:
 ```bash
 mkdir -p dist/stage
 cp target/release/almari target/release/almari-tui target/release/almari-gui dist/stage/
-NFPM_ARCH=amd64 NFPM_VERSION=0.1.0 nfpm package -f packaging/nfpm.yaml -p deb -t almari_0.1.0_amd64.deb
-NFPM_ARCH=amd64 NFPM_VERSION=0.1.0 nfpm package -f packaging/nfpm.yaml -p rpm -t almari-0.1.0-1.x86_64.rpm
+NFPM_ARCH=amd64 NFPM_VERSION=0.2.0 nfpm package -f packaging/nfpm.yaml -p deb -t almari_0.2.0_amd64.deb
+NFPM_ARCH=amd64 NFPM_VERSION=0.2.0 nfpm package -f packaging/nfpm.yaml -p rpm -t almari-0.2.0-1.x86_64.rpm
 ```
 
 `NFPM_ARCH` is `amd64` or `arm64`. Package dependencies are declared per
@@ -138,8 +140,8 @@ host access is required. Until then, the one-line `install.sh`, COPR, AUR,
 
 A source-build formula template:
 
-- The `sha256` pins the `v0.1.0` tag source archive; update it whenever the
-  URL/version changes.
+- The `sha256` pins the `v0.2.0` tag source archive; it is a `SKIP` placeholder
+  until the tag exists — replace it whenever the URL/version changes.
 - Homebrew builds are offline; vendor the Cargo crates (or add generated
   resource blocks) before submitting to a tap.
 - Installs the binaries, `almari.desktop`, AppStream metadata and `almari.svg`.

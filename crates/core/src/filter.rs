@@ -233,6 +233,109 @@ pub fn fuzzy_score_app(app: &InstalledApp, query: &str) -> Option<i32> {
     Some(total)
 }
 
+/// Sort order for inventory lists shared by the CLI, TUI and GUI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortKey {
+    /// Name A–Z (case-insensitive), UID tie-break.
+    #[default]
+    Name,
+    /// Installed size, largest first; unknown sizes last.
+    Size,
+    /// Install date, newest first; unknown dates last.
+    Date,
+    /// Primary source label, then name.
+    Source,
+}
+
+impl SortKey {
+    pub const ALL: [SortKey; 4] = [SortKey::Name, SortKey::Size, SortKey::Date, SortKey::Source];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SortKey::Name => "name",
+            SortKey::Size => "size",
+            SortKey::Date => "date",
+            SortKey::Source => "source",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortKey::Name => "Name (A–Z)",
+            SortKey::Size => "Size (Largest First)",
+            SortKey::Date => "Install Date (Newest First)",
+            SortKey::Source => "Source",
+        }
+    }
+
+    /// Cycle to the next sort order (used by the TUI `s` key).
+    pub fn next(self) -> SortKey {
+        match self {
+            SortKey::Name => SortKey::Size,
+            SortKey::Size => SortKey::Date,
+            SortKey::Date => SortKey::Source,
+            SortKey::Source => SortKey::Name,
+        }
+    }
+}
+
+impl std::str::FromStr for SortKey {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "name" | "a-z" | "az" => Ok(SortKey::Name),
+            "size" | "largest" => Ok(SortKey::Size),
+            "date" | "installed" | "install-date" | "newest" => Ok(SortKey::Date),
+            "source" => Ok(SortKey::Source),
+            other => Err(format!(
+                "unknown --sort value '{other}' (expected name, size, date or source)"
+            )),
+        }
+    }
+}
+
+/// Sort applications in place according to `key`.
+pub fn sort_apps(apps: &mut [InstalledApp], key: SortKey) {
+    match key {
+        SortKey::Name => apps.sort_by(|a, b| {
+            (a.name.to_lowercase(), &a.uid).cmp(&(b.name.to_lowercase(), &b.uid))
+        }),
+        SortKey::Size => apps.sort_by(|a, b| {
+            let a_size = a.size_bytes();
+            let b_size = b.size_bytes();
+            b_size
+                .cmp(&a_size)
+                .then_with(|| (a.name.to_lowercase(), &a.uid).cmp(&(b.name.to_lowercase(), &b.uid)))
+        }),
+        SortKey::Date => apps.sort_by(|a, b| {
+            let a_date = a.install_date.as_deref().map(str::trim).filter(|v| !v.is_empty());
+            let b_date = b.install_date.as_deref().map(str::trim).filter(|v| !v.is_empty());
+            // Newest first; missing dates sort last.
+            match (a_date, b_date) {
+                (Some(left), Some(right)) => right
+                    .cmp(left)
+                    .then_with(|| (a.name.to_lowercase(), &a.uid).cmp(&(b.name.to_lowercase(), &b.uid))),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => (a.name.to_lowercase(), &a.uid).cmp(&(b.name.to_lowercase(), &b.uid)),
+            }
+        }),
+        SortKey::Source => apps.sort_by(|a, b| {
+            (
+                a.primary_source().label().to_lowercase(),
+                a.name.to_lowercase(),
+                &a.uid,
+            )
+                .cmp(&(
+                    b.primary_source().label().to_lowercase(),
+                    b.name.to_lowercase(),
+                    &b.uid,
+                ))
+        }),
+    }
+}
+
 /// Structured filter applied to an inventory list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
@@ -245,6 +348,14 @@ pub struct Filter {
     pub search: Option<String>,
     /// Include `is_other` packages (fonts, meta-packages without executables).
     pub include_other: bool,
+    /// Only apps with an available update.
+    pub only_updates: bool,
+    /// Only apps flagged as orphaned/broken.
+    pub only_broken: bool,
+    /// Only apps pinned in configuration.
+    pub only_pinned: bool,
+    /// Pinned UIDs used when `only_pinned` is set.
+    pub pinned_uids: Vec<String>,
 }
 
 impl Filter {
@@ -272,9 +383,38 @@ impl Filter {
         self
     }
 
+    pub fn with_only_updates(mut self, only_updates: bool) -> Self {
+        self.only_updates = only_updates;
+        self
+    }
+
+    pub fn with_only_broken(mut self, only_broken: bool) -> Self {
+        self.only_broken = only_broken;
+        self
+    }
+
+    pub fn with_only_pinned(mut self, only_pinned: bool) -> Self {
+        self.only_pinned = only_pinned;
+        self
+    }
+
+    pub fn with_pinned_uids(mut self, pinned_uids: Vec<String>) -> Self {
+        self.pinned_uids = pinned_uids;
+        self
+    }
+
     /// True when `app` satisfies every active constraint.
     pub fn matches(&self, app: &InstalledApp) -> bool {
         if app.is_other && !self.include_other {
+            return false;
+        }
+        if self.only_updates && !app.has_update() {
+            return false;
+        }
+        if self.only_broken && !app.is_broken {
+            return false;
+        }
+        if self.only_pinned && !self.pinned_uids.iter().any(|uid| uid == &app.uid) {
             return false;
         }
         if !self.sources.is_empty()
@@ -298,6 +438,22 @@ impl Filter {
     /// Return the matching apps (cloned, order preserved).
     pub fn apply(&self, apps: &[InstalledApp]) -> Vec<InstalledApp> {
         apps.iter().filter(|app| self.matches(app)).cloned().collect()
+    }
+
+    /// Return the matching apps sorted by `key`.
+    pub fn apply_sorted(&self, apps: &[InstalledApp], key: SortKey) -> Vec<InstalledApp> {
+        let mut matched = self.apply(apps);
+        sort_apps(&mut matched, key);
+        matched
+    }
+
+    /// True when any non-default filter (other than search) is active.
+    pub fn has_active_filters(&self) -> bool {
+        !self.sources.is_empty()
+            || self.app_type.is_some()
+            || self.only_updates
+            || self.only_broken
+            || self.only_pinned
     }
 }
 
@@ -407,5 +563,116 @@ mod tests {
         // Multi-token fuzzy: both tokens must match.
         assert!(fuzzy_score_app(&apps[0], "moz fire").is_some());
         assert!(fuzzy_score_app(&apps[0], "moz ripgrep").is_none());
+    }
+
+    #[test]
+    fn updates_broken_and_pinned_filters_match_expected_apps() {
+        use crate::model::UpdateInfo;
+        let info = UpdateInfo {
+            current_version: "1.0".into(),
+            available_version: "2.0".into(),
+            update_cmd: vec!["pkexec".into(), "dnf".into(), "upgrade".into(), "-y".into(), "firefox".into()],
+            dry_run_cmd: None,
+            requires_elevation: true,
+            is_userspace: false,
+        };
+        let mut apps = sample_apps();
+        apps[0].update_info = Some(info);
+        apps[1].is_broken = true;
+        apps[1].broken_reason = Some("Target executable not found: /missing".into());
+
+        let updates = Filter::new().with_only_updates(true).apply(&apps);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].id, "firefox");
+
+        let broken = Filter::new().with_only_broken(true).apply(&apps);
+        assert_eq!(broken.len(), 1);
+        assert_eq!(broken[0].id, "org.gnome.Files");
+
+        let pinned = Filter::new()
+            .with_only_pinned(true)
+            .with_pinned_uids(vec!["cargo:ripgrep".into()])
+            .apply(&apps);
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].id, "ripgrep");
+
+        // Combined filters are ANDed.
+        let combined = Filter::new()
+            .with_only_updates(true)
+            .with_only_broken(true)
+            .apply(&apps);
+        assert!(combined.is_empty());
+
+        // only_updates still hides `is_other` unless explicitly included.
+        let mut app_with_update = InstalledApp::new(SourceKind::Dnf, "font", "Font")
+            .with_other(true)
+            .with_update_info(UpdateInfo {
+                current_version: "1".into(),
+                available_version: "2".into(),
+                update_cmd: vec!["pkexec".into(), "dnf".into(), "upgrade".into(), "-y".into(), "font".into()],
+                dry_run_cmd: None,
+                requires_elevation: true,
+                is_userspace: false,
+            });
+        assert!(Filter::new().with_only_updates(true).matches(&app_with_update) == false);
+        app_with_update.is_other = true;
+        assert!(Filter::new()
+            .with_only_updates(true)
+            .with_include_other(true)
+            .matches(&app_with_update));
+    }
+
+    #[test]
+    fn sort_keys_order_by_name_size_date_and_source() {
+        let mut apps = vec![
+            InstalledApp::new(SourceKind::Dnf, "zeta", "Zeta")
+                .with_size("10 MB")
+                .with_install_date("2026-01-01"),
+            InstalledApp::new(SourceKind::Flatpak, "alpha", "alpha")
+                .with_size("2 GiB")
+                .with_install_date("2026-12-01"),
+            InstalledApp::new(SourceKind::Cargo, "mid", "Mid")
+                .with_install_date("2026-06-01"),
+            InstalledApp::new(SourceKind::Dnf, "beta", "Beta")
+                .with_size("not-a-size"),
+        ];
+        let mut by_name = apps.clone();
+        sort_apps(&mut by_name, SortKey::Name);
+        let names: Vec<&str> = by_name.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "Beta", "Mid", "Zeta"]);
+
+        let mut by_size = apps.clone();
+        sort_apps(&mut by_size, SortKey::Size);
+        let names: Vec<&str> = by_size.iter().map(|a| a.name.as_str()).collect();
+        // Largest known size first, unknown sizes last (alphabetical).
+        assert_eq!(names, vec!["alpha", "Zeta", "Beta", "Mid"]);
+
+        let mut by_date = apps.clone();
+        sort_apps(&mut by_date, SortKey::Date);
+        let names: Vec<&str> = by_date.iter().map(|a| a.name.as_str()).collect();
+        // Newest date first, missing dates last.
+        assert_eq!(names, vec!["alpha", "Mid", "Zeta", "Beta"]);
+
+        let mut by_source = apps.clone();
+        sort_apps(&mut by_source, SortKey::Source);
+        let sources: Vec<&str> = by_source.iter().map(|a| a.primary_source().label()).collect();
+        assert_eq!(sources, vec!["Cargo", "DNF", "DNF", "Flatpak"]);
+
+        assert_eq!("name".parse::<SortKey>().unwrap(), SortKey::Name);
+        assert_eq!("SIZE".parse::<SortKey>().unwrap(), SortKey::Size);
+        assert_eq!("install-date".parse::<SortKey>().unwrap(), SortKey::Date);
+        assert_eq!("source".parse::<SortKey>().unwrap(), SortKey::Source);
+        assert!("bogus".parse::<SortKey>().is_err());
+        assert_eq!(SortKey::Name.next(), SortKey::Size);
+        assert_eq!(SortKey::Size.next(), SortKey::Date);
+        assert_eq!(SortKey::Date.next(), SortKey::Source);
+        assert_eq!(SortKey::Source.next(), SortKey::Name);
+
+        let filtered = Filter::new()
+            .with_sources(vec![SourceKind::Dnf])
+            .apply_sorted(&apps, SortKey::Name);
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].name, "Beta");
+        apps.clear();
     }
 }

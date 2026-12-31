@@ -15,8 +15,12 @@
 //! Polkit dismissal, and re-queries only the owning provider afterwards to
 //! verify the application is really gone.
 
+use crate::data_paths::detect_leftover_paths;
 use crate::exec::{CommandRunner, DRY_RUN_TIMEOUT, UNINSTALL_TIMEOUT};
-use crate::model::{shell_join, InstalledApp, SourceKind, UninstallPlan, UninstallResult};
+use crate::model::{
+    shell_join, InstalledApp, SourceKind, UninstallImpact, UninstallPlan, UninstallResult,
+};
+use std::path::PathBuf;
 use crate::providers::{self, apk, apt, dnf, pacman, zypper};
 use std::sync::Arc;
 
@@ -423,6 +427,21 @@ pub fn build_uninstall_plan(app: &InstalledApp, runner: &dyn CommandRunner) -> U
         }
     }
 
+    let leftover_data_paths = detect_leftover_paths(app);
+    let additional_packages_removed: Vec<String> = would_remove
+        .iter()
+        .filter(|name| !name.eq_ignore_ascii_case(&app.id))
+        .cloned()
+        .collect();
+    let impact = UninstallImpact {
+        target_uid: app.uid.clone(),
+        command: app.uninstall_cmd.clone(),
+        additional_packages_removed,
+        leftover_data_paths,
+        warnings: warnings.clone(),
+        requires_typed_confirmation: protected,
+    };
+
     UninstallPlan {
         uid: app.uid.clone(),
         name: app.name.clone(),
@@ -442,6 +461,7 @@ pub fn build_uninstall_plan(app: &InstalledApp, runner: &dyn CommandRunner) -> U
         typed_confirmation,
         can_uninstall,
         blocked_reason,
+        impact,
     }
 }
 
@@ -472,6 +492,21 @@ pub fn execute_uninstall(
     typed_confirmation: Option<&str>,
     runner: Arc<dyn CommandRunner>,
 ) -> UninstallResult {
+    execute_uninstall_with_options(app, plan, typed_confirmation, runner, false)
+}
+
+/// Execute an uninstall plan with optional opt-in cleanup of leftover user
+/// data/config directories. Leftover paths are only ever touched when
+/// `purge_data` is `true` (the CLI `--purge-data` flag or the unchecked-by-
+/// default GUI/TUI toggle) and only after the application removal itself
+/// succeeded. Paths are moved to Trash whenever possible.
+pub fn execute_uninstall_with_options(
+    app: &InstalledApp,
+    plan: &UninstallPlan,
+    typed_confirmation: Option<&str>,
+    runner: Arc<dyn CommandRunner>,
+    purge_data: bool,
+) -> UninstallResult {
     let mut result = UninstallResult {
         uid: app.uid.clone(),
         success: false,
@@ -481,6 +516,8 @@ pub fn execute_uninstall(
         verified_removed: None,
         verification_note: None,
         cancelled: false,
+        purged_paths: Vec::new(),
+        purge_note: None,
     };
 
     if plan.uid != app.uid {
@@ -522,7 +559,7 @@ pub fn execute_uninstall(
             result.stderr = output.stderr;
             if success {
                 result.success = true;
-                let (verified, note) = verify_removed(app, runner);
+                let (verified, note) = verify_removed(app, Arc::clone(&runner));
                 result.verified_removed = verified;
                 result.verification_note = note;
             } else if cancelled {
@@ -544,7 +581,81 @@ pub fn execute_uninstall(
             result.stderr = err.to_string();
         }
     }
+
+    if purge_data && result.success {
+        let (purged, note) = purge_leftover_paths(&plan.impact.leftover_data_paths, runner);
+        result.purged_paths = purged;
+        result.purge_note = note;
+    }
     result
+}
+
+/// Move existing leftover user data/config paths to Trash (or permanently
+/// delete only when no trash tool exists, with an explicit note). Refuses to
+/// touch root or the user's home directory.
+fn purge_leftover_paths(
+    paths: &[PathBuf],
+    runner: Arc<dyn CommandRunner>,
+) -> (Vec<PathBuf>, Option<String>) {
+    let home = crate::paths::home_dir();
+    let safe_paths: Vec<PathBuf> = paths
+        .iter()
+        .filter(|path| {
+            path.is_absolute()
+                && *path != &PathBuf::from("/")
+                && *path != &home
+                && path.symlink_metadata().is_ok()
+        })
+        .cloned()
+        .collect();
+    if safe_paths.is_empty() {
+        return (
+            Vec::new(),
+            Some("no existing leftover user data paths were found to purge".to_string()),
+        );
+    }
+    let target_strings: Vec<String> = safe_paths
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let argv = crate::paths::trash_argv(&target_strings);
+    if argv.is_empty() {
+        return (Vec::new(), Some("no trash command was available".to_string()));
+    }
+    let permanent = crate::paths::trash_falls_back_to_rm(&argv);
+    match runner.run(&argv, UNINSTALL_TIMEOUT) {
+        Ok(output) if output.success => {
+            let note = if permanent {
+                Some(format!(
+                    "No trash tool (`trash-put` or `gio`) was found; permanently deleted {} leftover path(s): {}",
+                    safe_paths.len(),
+                    target_strings.join(", ")
+                ))
+            } else {
+                Some(format!(
+                    "Moved {} leftover user data path(s) to Trash: {}",
+                    safe_paths.len(),
+                    target_strings.join(", ")
+                ))
+            };
+            (safe_paths, note)
+        }
+        Ok(output) => (
+            Vec::new(),
+            Some(format!(
+                "Failed to move leftover data to Trash (`{}`): {}",
+                shell_join(&argv),
+                output.error_summary()
+            )),
+        ),
+        Err(err) => (
+            Vec::new(),
+            Some(format!(
+                "Could not move leftover data to Trash (`{}`): {err}",
+                shell_join(&argv)
+            )),
+        ),
+    }
 }
 
 /// Re-query **only** the provider that owns `app` and check whether the
@@ -1062,5 +1173,93 @@ Transaction Summary:
             candidates[0],
             vec!["pacman", "-Rns", "--print", "--print-format", "%n", "firefox"]
         );
+    }
+
+    #[test]
+    fn impact_populates_additional_packages_and_requires_typed_confirmation() {
+        let sim = "Removing:\n firefox x86_64 1 fedora 1 MiB\n libfoo x86_64 1 fedora 1 MiB\n\nTransaction Summary:\n";
+        let (runner, _) = MockRunner::new(move |argv| {
+            if argv.iter().any(|arg| arg == "--assumeno") {
+                Ok(output(argv, false, 1, sim, ""))
+            } else {
+                Ok(output(argv, false, 1, "", "root required"))
+            }
+        });
+        let app = InstalledApp::new(SourceKind::Dnf, "firefox", "Firefox")
+            .with_uninstall(vec!["pkexec".into(), "dnf".into(), "remove".into(), "-y".into(), "firefox".into()]);
+        let plan = build_uninstall_plan(&app, runner.as_ref());
+        assert_eq!(plan.impact.target_uid, "dnf:firefox");
+        assert_eq!(plan.impact.additional_packages_removed, vec!["libfoo"]);
+        assert_eq!(plan.additional_packages_removed(), vec!["libfoo"]);
+        assert!(!plan.impact.requires_typed_confirmation);
+        assert_eq!(plan.impact.command, plan.argv);
+        // JSON impact includes all structured fields.
+        let json = serde_json::to_value(&plan.impact).unwrap();
+        assert_eq!(json["additional_packages_removed"][0], "libfoo");
+        assert!(json["leftover_data_paths"].is_array());
+        assert!(json["warnings"].is_array());
+
+        let protected_app = InstalledApp::new(SourceKind::Dnf, "bash", "Bash")
+            .with_uninstall(vec!["pkexec".into(), "dnf".into(), "remove".into(), "-y".into(), "bash".into()]);
+        let plan = build_uninstall_plan(&protected_app, runner.as_ref());
+        assert!(plan.impact.requires_typed_confirmation);
+    }
+
+    #[test]
+    fn purge_data_is_opt_in_and_trashes_leftover_paths_only_after_success() {
+        let root = std::env::temp_dir().join(format!(
+            "almari-purge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let data_dir = root.join("config/demo-app");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let (runner, calls) = MockRunner::new(|argv| {
+            let program = argv.first().map(String::as_str).unwrap_or("");
+            if program == "pkexec" {
+                Ok(output(argv, true, 0, "removed\n", ""))
+            } else if program == "flatpak" {
+                // Verification scan: app is gone.
+                Ok(output(argv, true, 0, "", ""))
+            } else {
+                // Trash helper call.
+                Ok(output(argv, true, 0, "", ""))
+            }
+        });
+        let app = InstalledApp::new(SourceKind::Flatpak, "demo-app", "Demo App")
+            .with_uninstall(vec!["pkexec".into(), "flatpak".into(), "uninstall".into(), "-y".into(), "demo-app".into()]);
+        let mut plan = build_uninstall_plan(&app, runner.as_ref());
+        plan.impact.leftover_data_paths = vec![data_dir.clone()];
+
+        // Default: leftover data is never touched.
+        let result = execute_uninstall(&app, &plan, None, runner.clone());
+        assert!(result.success);
+        assert!(result.purged_paths.is_empty());
+        assert!(result.purge_note.is_none());
+        assert_eq!(calls.lock().unwrap().len(), 2, "uninstall + verification only");
+
+        // Opt-in purge runs the trash command for the leftover path.
+        calls.lock().unwrap().clear();
+        let result = execute_uninstall_with_options(&app, &plan, None, runner.clone(), true);
+        assert!(result.success);
+        assert_eq!(result.purged_paths, vec![data_dir.clone()]);
+        assert!(result.purge_note.as_deref().unwrap().contains("demo-app"));
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 3);
+        assert!(recorded[2].iter().any(|arg| arg.contains("demo-app")));
+
+        // Failed uninstall must not purge data.
+        let (fail_runner, fail_calls) = MockRunner::new(|argv| Ok(output(argv, false, 1, "", "boom")));
+        let result = execute_uninstall_with_options(&app, &plan, None, fail_runner, true);
+        assert!(!result.success);
+        assert!(result.purged_paths.is_empty());
+        // Only the failed uninstall ran; leftover data was not touched.
+        assert_eq!(fail_calls.lock().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1,8 +1,10 @@
 //! Snap provider (`snap list`).
 
-use super::{run_capture_stdout, AppSource, ProviderError};
+use super::{run_capture_stdout, run_update_check, AppSource, ProviderError};
 use crate::exec::{argv, CommandRunner, SystemRunner};
-use crate::model::{AppType, InstalledApp, SourceKind};
+use crate::model::{AppType, InstalledApp, SourceKind, UpdateInfo};
+use crate::update::make_update_info;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub struct SnapProvider {
@@ -38,6 +40,57 @@ impl AppSource for SnapProvider {
         let output = run_capture_stdout(self.runner.as_ref(), "snap", &argv("snap", &["list"]))?;
         Ok(parse_snap_list(&output.stdout))
     }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        let command = argv("snap", &["refresh", "--list"]);
+        match run_update_check(self.runner.as_ref(), "snap", &command) {
+            Ok(output) => {
+                if output.success || !output.stdout.trim().is_empty() {
+                    Ok(parse_snap_refresh_list(&output.stdout))
+                } else if output.stderr.trim().is_empty() {
+                    Ok(HashMap::new())
+                } else {
+                    Err(ProviderError::command("snap", &output))
+                }
+            }
+            Err(err) if err.is_missing_program() => Ok(HashMap::new()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Parse `snap refresh --list` rows:
+///
+/// ```text
+/// Name    Version   Rev    Tracking       Publisher   Notes
+/// firefox 129.0     4700   latest/stable  mozilla✓    -
+/// ```
+pub fn parse_snap_refresh_list(output: &str) -> HashMap<String, UpdateInfo> {
+    let mut updates = HashMap::new();
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 2 {
+            continue;
+        }
+        let name = tokens[0];
+        let available = tokens[1];
+        if name.eq_ignore_ascii_case("Name")
+            || name.starts_with('-')
+            || available.eq_ignore_ascii_case("Version")
+            || name.eq_ignore_ascii_case("All")
+            || name.eq_ignore_ascii_case("No")
+        {
+            continue;
+        }
+        if let Some(info) = make_update_info(SourceKind::Snap, name, "", available, &[]) {
+            updates.insert(name.to_string(), info);
+        }
+    }
+    updates
 }
 
 /// Parse one row of `snap list`:
@@ -230,6 +283,20 @@ spotify            1.2.31.1205       77     latest/stable  spotify✓    -
         assert_eq!(apps[0].version.as_deref(), Some("128.0.3-1"));
         assert_eq!(apps[0].origin_detail.as_deref(), Some("latest/stable · mozilla✓"));
         assert_eq!(apps[0].uninstall_cmd, vec!["pkexec", "snap", "remove", "firefox"]);
+    }
+
+    #[test]
+    fn parses_snap_refresh_list_updates() {
+        let fixture = include_str!("../../tests/fixtures/snap_refresh_list.txt");
+        let updates = parse_snap_refresh_list(fixture);
+        let firefox = updates.get("firefox").expect("firefox update");
+        assert_eq!(firefox.available_version, "129.0");
+        assert_eq!(
+            firefox.update_cmd,
+            vec!["pkexec", "snap", "refresh", "firefox"]
+        );
+        assert_eq!(updates.len(), 2);
+        assert!(updates.contains_key("code"));
     }
 
     #[test]

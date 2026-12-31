@@ -1,10 +1,10 @@
 //! Widget builders for the Almari GNOME GUI: rows, badges, inspector and pages.
 
 use crate::Ctx;
+use adw::prelude::*;
 use almari::model::{AppType, InstalledApp, SourceKind};
 use almari::uninstall::protected_reason;
 use gtk::gdk;
-use adw::prelude::*;
 use gtk::prelude::*;
 use libadwaita as adw;
 use std::rc::Rc;
@@ -34,6 +34,9 @@ pub fn category_icon(mode: &crate::FilterMode) -> &'static str {
     use crate::FilterMode::*;
     match mode {
         All => "view-grid-symbolic",
+        Updates => "software-update-available-symbolic",
+        Pinned => "starred-symbolic",
+        Broken => "dialog-warning-symbolic",
         Gui => "applications-graphics-symbolic",
         Cli => "utilities-terminal-symbolic",
         Hybrid => "view-dual-symbolic",
@@ -130,6 +133,21 @@ pub fn badge_flow() -> gtk::FlowBox {
     flow
 }
 
+fn action_flow() -> gtk::FlowBox {
+    let flow = gtk::FlowBox::new();
+    flow.set_selection_mode(gtk::SelectionMode::None);
+    flow.set_column_spacing(8);
+    flow.set_row_spacing(8);
+    flow.set_min_children_per_line(1);
+    flow.set_max_children_per_line(4);
+    flow.set_homogeneous(false);
+    flow.set_valign(gtk::Align::Start);
+    flow.set_halign(gtk::Align::Start);
+    flow.set_can_focus(false);
+    flow.set_focus_on_click(false);
+    flow
+}
+
 fn type_description(app_type: AppType) -> &'static str {
     match app_type {
         AppType::Gui => "GUI application",
@@ -139,8 +157,38 @@ fn type_description(app_type: AppType) -> &'static str {
     }
 }
 
+fn labeled_button(icon_name: &str, label: &str) -> gtk::Button {
+    let button = gtk::Button::new();
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    content.append(&gtk::Image::from_icon_name(icon_name));
+    content.append(&gtk::Label::new(Some(label)));
+    button.set_child(Some(&content));
+    button
+}
+
+fn extra_badges(app: &InstalledApp, pinned: bool) -> Vec<gtk::Label> {
+    let mut out = Vec::new();
+    if let Some(info) = app.update_available() {
+        let available = if info.available_version.trim().is_empty() {
+            "update".to_string()
+        } else {
+            info.available_version.clone()
+        };
+        out.push(badge(&format!("↑ {available}"), "c-orange"));
+    }
+    if pinned {
+        out.push(badge("Pinned", "c-yellow"));
+    }
+    if app.is_broken {
+        out.push(badge("Broken", "c-red"));
+    }
+    out
+}
+
 /// One row in the application list (used by the `GtkListView` factory).
-pub fn build_app_row(app: &InstalledApp) -> gtk::Widget {
+pub fn build_app_row(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
+    let pinned = ctx.s.borrow().config.is_pinned(&app.uid);
+
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.add_css_class("app-row");
 
@@ -167,6 +215,7 @@ pub fn build_app_row(app: &InstalledApp) -> gtk::Widget {
         .map(str::trim)
         .filter(|d| !d.is_empty())
         .map(str::to_string)
+        .or_else(|| app.broken_reason.clone())
         .unwrap_or_else(|| app.id.clone());
     let summary = gtk::Label::new(Some(&summary_text));
     summary.set_xalign(0.0);
@@ -183,9 +232,15 @@ pub fn build_app_row(app: &InstalledApp) -> gtk::Widget {
     end_col.set_valign(gtk::Align::Center);
     end_col.set_halign(gtk::Align::End);
 
+    let badges_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    badges_row.set_halign(gtk::Align::End);
     let primary_badge = source_badge(app.primary_source());
     primary_badge.set_halign(gtk::Align::End);
-    end_col.append(&primary_badge);
+    badges_row.append(&primary_badge);
+    for extra in extra_badges(app, pinned) {
+        badges_row.append(&extra);
+    }
+    end_col.append(&badges_row);
 
     let mut meta = if app.is_other {
         "System".to_string()
@@ -224,6 +279,8 @@ fn add_field(group: &adw::PreferencesGroup, field: &str, value: Option<&str>) {
 
 /// Full detail inspector for the selected application.
 pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
+    let pinned = ctx.s.borrow().config.is_pinned(&app.uid);
+
     let root = gtk::Box::new(gtk::Orientation::Vertical, 18);
     root.set_margin_top(18);
     root.set_margin_bottom(30);
@@ -266,6 +323,9 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
         badges.insert(&source_badge(*source), -1);
     }
     badges.insert(&neutral_badge(app.app_type.label()), -1);
+    for extra in extra_badges(app, pinned) {
+        badges.insert(&extra, -1);
+    }
     let protected = protected_reason(&app.id).or_else(|| protected_reason(&app.name));
     if protected.is_some() {
         let badge = badge("Protected", "c-red");
@@ -281,10 +341,109 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
     hero.append(&head);
     root.append(&hero);
 
-    // --- uninstall action -------------------------------------------------
+    // --- broken / orphaned warning ---------------------------------------
+    if app.is_broken {
+        let reason = app
+            .broken_reason
+            .clone()
+            .unwrap_or_else(|| "This entry points to a missing or invalid target.".to_string());
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        card.add_css_class("warning-card");
+        card.append(&wrap_label("Orphaned / broken entry", &["warning-title"]));
+        card.append(&wrap_label(&reason, &["warning-text"]));
+        card.append(&wrap_label(
+            "You can clean it up with Uninstall…, which moves the broken entry to Trash when possible.",
+            &["warning-text"],
+        ));
+        root.append(&card);
+    }
+
+    // --- update banner ----------------------------------------------------
+    if let Some(info) = app.update_available() {
+        let current = if info.current_version.trim().is_empty() {
+            app.version.clone().unwrap_or_else(|| "unknown".to_string())
+        } else {
+            info.current_version.clone()
+        };
+        let available = if info.available_version.trim().is_empty() {
+            "latest".to_string()
+        } else {
+            info.available_version.clone()
+        };
+
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        card.add_css_class("warning-card");
+
+        let heading_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let icon = gtk::Image::from_icon_name("software-update-available-symbolic");
+        icon.set_valign(gtk::Align::Start);
+        icon.set_margin_top(2);
+        icon.add_css_class("warning-title");
+        heading_row.append(&icon);
+        let heading_col = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        heading_col.set_hexpand(true);
+        heading_col.append(&wrap_label("Update available", &["warning-title"]));
+        heading_col.append(&wrap_label(
+            &format!("v{current}  →  v{available}"),
+            &["warning-text"],
+        ));
+        heading_row.append(&heading_col);
+        card.append(&heading_row);
+
+        if let Some(command) = info.update_display() {
+            let command_label = gtk::Label::new(Some(&command));
+            command_label.set_xalign(0.0);
+            command_label.set_wrap(true);
+            command_label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            command_label.set_selectable(true);
+            command_label.add_css_class("mono");
+            command_label.add_css_class("warning-text");
+            card.append(&command_label);
+        }
+
+        let update_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        update_actions.set_halign(gtk::Align::Start);
+        let update_button = labeled_button("software-update-available-symbolic", "Update…");
+        update_button.add_css_class("pill");
+        update_button.add_css_class("suggested-action");
+        let busy = ctx.s.borrow().task.is_some();
+        update_button.set_sensitive(!busy);
+        {
+            let ctx_click = Rc::clone(ctx);
+            let uid = app.uid.clone();
+            update_button.connect_clicked(move |_| {
+                crate::show_single_update_dialog(&ctx_click, &uid);
+            });
+        }
+        ctx.detail_buttons.borrow_mut().push(update_button.clone());
+
+        let pin_button = labeled_button(
+            if pinned { "starred-symbolic" } else { "non-starred-symbolic" },
+            if pinned { "Unpin" } else { "Pin" },
+        );
+        pin_button.add_css_class("pill");
+        pin_button.set_tooltip_text(Some(if pinned {
+            "Allow Update All to update this application again"
+        } else {
+            "Skip this application during Update All"
+        }));
+        {
+            let ctx_click = Rc::clone(ctx);
+            let uid = app.uid.clone();
+            pin_button.connect_clicked(move |_| {
+                crate::toggle_pin(&ctx_click, &uid);
+            });
+        }
+        update_actions.append(&update_button);
+        update_actions.append(&pin_button);
+        card.append(&update_actions);
+        root.append(&card);
+    }
+
+    // --- primary action row: uninstall + pin ------------------------------
     let can_uninstall = app.can_uninstall();
     let primary_source = app.primary_source();
-    let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let button = gtk::Button::new();
     button.add_css_class("pill");
     if can_uninstall {
@@ -292,7 +451,11 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
     }
     let button_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     button_content.append(&gtk::Image::from_icon_name("user-trash-symbolic"));
-    let button_label = gtk::Label::new(Some("Uninstall…"));
+    let button_label = gtk::Label::new(Some(if app.is_broken {
+        "Clean Up…"
+    } else {
+        "Uninstall…"
+    }));
     button_content.append(&button_label);
     button.set_child(Some(&button_content));
     button.set_halign(gtk::Align::Start);
@@ -302,15 +465,33 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
         let ctx_click = Rc::clone(ctx);
         let uid = app.uid.clone();
         button.connect_clicked(move |_| ctx_click.start_dry_run(&uid));
-        *ctx.detail_button.borrow_mut() = Some((button.clone(), button_label.clone()));
+        ctx.detail_buttons.borrow_mut().push(button.clone());
     } else {
         button.set_sensitive(false);
         button.set_tooltip_text(Some(
             "Almari has no uninstall command for this application",
         ));
-        *ctx.detail_button.borrow_mut() = None;
     }
     action_row.append(&button);
+
+    let pin_button = labeled_button(
+        if pinned { "starred-symbolic" } else { "non-starred-symbolic" },
+        if pinned { "Unpin" } else { "Pin" },
+    );
+    pin_button.add_css_class("pill");
+    pin_button.set_tooltip_text(Some(if pinned {
+        "Allow Update All to update this application again"
+    } else {
+        "Skip this application during Update All"
+    }));
+    {
+        let ctx_click = Rc::clone(ctx);
+        let uid = app.uid.clone();
+        pin_button.connect_clicked(move |_| {
+            crate::toggle_pin(&ctx_click, &uid);
+        });
+    }
+    action_row.append(&pin_button);
 
     if !can_uninstall {
         let reason = match primary_source {
@@ -324,6 +505,54 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
         action_row.append(&note);
     }
     root.append(&action_row);
+
+    // --- quick actions ----------------------------------------------------
+    let quick_flow = action_flow();
+    let is_gui = matches!(app.app_type, AppType::Gui | AppType::Hybrid);
+    if is_gui {
+        let launch_button = labeled_button("media-playback-start-symbolic", "Launch");
+        launch_button.add_css_class("pill");
+        launch_button.set_tooltip_text(Some("Launch the application"));
+        {
+            let ctx_click = Rc::clone(ctx);
+            let uid = app.uid.clone();
+            launch_button.connect_clicked(move |_| {
+                crate::launch_app(&ctx_click, &uid);
+            });
+        }
+        quick_flow.insert(&launch_button, -1);
+    }
+    {
+        let open_button = labeled_button("folder-symbolic", "Open Data Folder");
+        open_button.add_css_class("pill");
+        open_button.set_tooltip_text(Some(
+            "Open the detected config or data folder for this application",
+        ));
+        {
+            let ctx_click = Rc::clone(ctx);
+            let uid = app.uid.clone();
+            open_button.connect_clicked(move |_| {
+                crate::open_data_folder(&ctx_click, &uid);
+            });
+        }
+        quick_flow.insert(&open_button, -1);
+    }
+    {
+        let copy_button = labeled_button("edit-copy-symbolic", "Copy Command");
+        copy_button.add_css_class("pill");
+        copy_button.set_tooltip_text(Some(
+            "Copy the update command, or the uninstall command when no update is available",
+        ));
+        {
+            let ctx_click = Rc::clone(ctx);
+            let uid = app.uid.clone();
+            copy_button.connect_clicked(move |_| {
+                crate::copy_app_command(&ctx_click, &uid);
+            });
+        }
+        quick_flow.insert(&copy_button, -1);
+    }
+    root.append(&quick_flow);
 
     if let Some(reason) = protected {
         let note_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -354,8 +583,10 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
     details.add(&info_row("Package ID", &app.id));
     add_field(&details, "Version", app.version.as_deref());
     add_field(&details, "Installed size", app.size.as_deref());
+    add_field(&details, "Install date", app.install_date.as_deref());
     details.add(&info_row("Type", type_description(app.app_type)));
     add_field(&details, "Origin", app.origin_detail.as_deref());
+    add_field(&details, "Distrobox container", app.distrobox_container.as_deref());
     add_field(&details, "Executable", app.exec_path.as_deref());
     if let Some(desktop) = app.desktop_file.as_ref() {
         details.add(&info_row("Desktop entry", &desktop.display().to_string()));
@@ -369,10 +600,44 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
         .join(", ");
     details.add(&info_row("Sources", &sources));
     details.add(&info_row("UID", &app.uid));
+    if let Some(reason) = app.broken_reason.as_deref() {
+        add_field(&details, "Broken reason", Some(reason));
+    }
     root.append(&details);
 
+    // --- user data / leftover paths --------------------------------------
+    let data_paths = crate::app_data_paths(app);
+    if !data_paths.is_empty() {
+        let data_group = adw::PreferencesGroup::builder()
+            .title("User data & config")
+            .description(
+                "Detected leftover directories for this application. They are only removed if you explicitly opt in during uninstall.",
+            )
+            .build();
+        for path in data_paths.iter().take(12) {
+            let exists = if path.exists() { "exists" } else { "recorded" };
+            let row = adw::ActionRow::builder()
+                .title(path.display().to_string())
+                .subtitle(exists)
+                .subtitle_lines(0)
+                .subtitle_selectable(true)
+                .build();
+            row.set_activatable(false);
+            data_group.add(&row);
+        }
+        if data_paths.len() > 12 {
+            data_group.add(&info_row(
+                "More paths",
+                &format!("… and {} more", data_paths.len() - 12),
+            ));
+        }
+        root.append(&data_group);
+    }
+
     // --- uninstall info ---------------------------------------------------
-    let preview_hint = if app.dry_run_cmd.is_some() {
+    let preview_hint = if app.is_broken {
+        "Broken entries are cleaned up with a trash-aware command. Review the exact command before continuing."
+    } else if app.dry_run_cmd.is_some() {
         "Almari simulates the removal with a dry run before anything is changed."
     } else {
         "This source has no dry-run preview — review the exact command before removing."

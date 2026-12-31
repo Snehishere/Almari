@@ -1,5 +1,5 @@
 Name:           almari
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Universal Linux installed applications inventory
 
@@ -58,5 +58,13 @@ cargo test --workspace --locked
 %{_datadir}/icons/hicolor/scalable/apps/almari.svg
 
 %changelog
+* Thu Dec 31 2026 Snehishere <snehishere@users.noreply.github.com> - 0.2.0-1
+- Per-provider update checking, single updates, grouped Update All and pinning
+- Almari self-updater with SHA-256 verification and background check preferences
+- Offline What's New notes, first-run Quick Guide and Preferences
+- Enhanced uninstall previews with reverse dependencies and opt-in Trash cleanup
+- Snapshots, diff, JSON/CSV/Markdown/reinstall-script export, smarter sorting
+- Orphaned .desktop and broken ~/.local/bin symlink detection and cleanup
+
 * Mon Dec 28 2026 Snehishere <snehishere@users.noreply.github.com> - 0.1.0-1
 - Initial package: GUI, TUI and CLI with desktop integration
