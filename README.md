@@ -1,36 +1,103 @@
-# Almari
+<p align="center">
+  <img src="packaging/almari.svg" alt="Almari logo" width="112" height="112">
+</p>
 
-**One inventory for every application on your Linux system — and a safe way to remove them.**
+<h1 align="center">Almari</h1>
 
-## Showcase
+<p align="center">
+  <strong>One inventory for every application on your Linux system — and a safe way to remove them.</strong>
+</p>
 
-Check out the demo below:
+<p align="center">
+  <a href="https://github.com/Snehishere/Almari/actions/workflows/ci.yml"><img src="https://github.com/Snehishere/Almari/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/Snehishere/Almari/releases/latest"><img src="https://img.shields.io/github/v/release/Snehishere/Almari?sort=semver&display_name=tag" alt="Latest release"></a>
+  <a href="https://github.com/Snehishere/Almari/releases"><img src="https://img.shields.io/github/downloads/Snehishere/Almari/total" alt="Total downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Snehishere/Almari" alt="MIT License"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.92%2B-orange?logo=rust&logoColor=white" alt="Rust 1.92+"></a>
+  <a href="#requirements"><img src="https://img.shields.io/badge/platform-Linux-2ea44f?logo=linux&logoColor=white" alt="Platform: Linux"></a>
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen" alt="PRs welcome"></a>
+</p>
+
+<p align="center">
+  A native GNOME app, a terminal dashboard, and a CLI — one Rust engine that discovers,
+  deduplicates, and safely uninstalls software from <strong>16 package sources</strong>.
+</p>
+
+---
+
+## Table of Contents
+
+- [Demo](#demo)
+- [Install](#install)
+  - [Quick install](#quick-install)
+  - [Native packages](#native-packages)
+  - [Uninstall](#uninstall)
+- [Frontends](#frontends)
+- [Highlights](#highlights)
+- [Repository layout](#repository-layout)
+- [Supported providers](#supported-providers)
+- [How it works](#how-it-works)
+  - [Discovery](#discovery)
+  - [Deduplication](#deduplication)
+  - [Safety model](#safety-model)
+- [Building from source](#building-from-source)
+  - [Requirements](#requirements)
+  - [Build](#build)
+  - [Building against a custom GTK sysroot](#building-against-a-custom-gtk-sysroot)
+- [Usage](#usage)
+  - [CLI](#cli)
+  - [TUI](#tui)
+  - [GUI](#gui)
+- [Testing](#testing)
+- [Known limitations](#known-limitations)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
+
+## Demo
+
+A quick tour of the GUI, TUI, and CLI:
 
 https://github.com/user-attachments/assets/7a2c0bd7-df7c-4a24-b2c8-e34ca8007b28
 
-## Install Almari
+## Install
 
-### Quick Install (All Linux Distros — GUI + CLI + TUI, no `sudo`)
+### Quick install
+
+Works on every Linux distribution — GUI, TUI, and CLI, with no `sudo` required:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Snehishere/Almari/main/install.sh | sh
 ```
 
-The installer detects `x86_64` or `aarch64`, downloads the matching latest
-release archive, installs `almari-gui`, `almari-tui` and `almari` into
-`~/.local/bin` (or `$XDG_BIN_HOME`), installs the desktop entry, icon and
-AppStream metadata into `~/.local/share`, and refreshes the desktop/icon caches.
+The installer detects `x86_64` or `aarch64`, downloads the matching latest release
+archive, and installs:
+
+- `almari-gui`, `almari-tui`, and `almari` into `~/.local/bin` (or `$XDG_BIN_HOME`)
+- the desktop entry, icon, and AppStream metadata into `~/.local/share` (or `$XDG_DATA_HOME`)
+- refreshed desktop and icon caches
+
 After installation, open your app launcher and search for **Almari**, or run
-`almari` / `almari-tui`. The GUI needs GTK 4.12+ and libadwaita 1.5+ on the
-host (Ubuntu 24.04+, Debian 13+, Fedora 40+, current Arch/openSUSE).
+`almari` / `almari-tui`.
 
-### Native Packages
+> [!NOTE]
+> The GUI needs GTK 4.12+ and libadwaita 1.5+ on the host (Ubuntu 24.04+, Debian 13+,
+> Fedora 40+, current Arch and openSUSE). The CLI, TUI, and core engine have no GTK
+> dependency.
 
-- **Debian / Ubuntu:** Download the `.deb` from [Releases](https://github.com/Snehishere/Almari/releases/latest) and run `sudo apt install ./almari_*_amd64.deb` (use `_arm64.deb` on ARM64)
-- **Manual RPM:** Download the `.rpm` from [Releases](https://github.com/Snehishere/Almari/releases/latest) and run `sudo dnf install ./almari-*.rpm`
-- **From source:** see [Building](#building) below or run `packaging/install-local.sh target/release`.
+### Native packages
 
-### Uninstall (from `install.sh`)
+| Format | Installation |
+| --- | --- |
+| **Debian / Ubuntu** | Download the `.deb` from [Releases](https://github.com/Snehishere/Almari/releases/latest) and run `sudo apt install ./almari_*_amd64.deb` (use `_arm64.deb` on ARM64). |
+| **Fedora / RHEL** | Download the `.rpm` from [Releases](https://github.com/Snehishere/Almari/releases/latest) and run `sudo dnf install ./almari-*.rpm`. |
+| **Release archives** | Prebuilt `almari-x86_64-unknown-linux-gnu.tar.gz` and `almari-aarch64-unknown-linux-gnu.tar.gz` archives are attached to every release. |
+| **From source** | See [Building from source](#building-from-source), or run `packaging/install-local.sh target/release`. |
+| **Packaging recipes** | AUR `PKGBUILD`, Fedora COPR spec, Debian packaging tree, Flatpak manifest, and Homebrew formula live in [`packaging/`](packaging/README.md). |
+
+### Uninstall
+
+To remove an installation created by `install.sh`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Snehishere/Almari/main/uninstall.sh | sh
@@ -79,7 +146,11 @@ almari/
 ├── Cargo.toml                  # workspace: core, cli, tui, gui
 ├── install.sh                  # one-line universal installer (GUI + TUI + CLI)
 ├── uninstall.sh                # removes an install.sh installation
-├── .github/workflows/release.yml  # tagged releases: tarballs + .deb + .rpm
+├── .github/
+│   ├── workflows/ci.yml        # build + test on pushes and pull requests
+│   ├── workflows/release.yml   # tagged releases: tarballs + .deb + .rpm
+│   ├── ISSUE_TEMPLATE/         # bug report and feature request forms
+│   └── PULL_REQUEST_TEMPLATE.md
 ├── crates/
 │   ├── core/                   # discovery, dedupe, safety and uninstall engine
 │   │   ├── src/
@@ -105,6 +176,10 @@ almari/
 │   ├── aur/PKGBUILD            # Arch AUR almari-bin
 │   ├── rpm/almari.spec         # Fedora COPR / RPM spec
 │   └── debian/                 # full Debian packaging tree
+├── CONTRIBUTING.md
+├── CODE_OF_CONDUCT.md
+├── SECURITY.md
+├── CHANGELOG.md
 ├── LICENSE
 └── README.md
 ```
@@ -216,7 +291,7 @@ Every uninstall goes through the same pipeline in all three frontends:
 **Almari never uninstalls anything without an explicit confirmation.** Dry-run previews
 (`--dry-run`, the TUI/GUI preview dialogs) never modify the system.
 
-## Building
+## Building from source
 
 ### Requirements
 
@@ -234,6 +309,8 @@ sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev
 # Arch / Manjaro
 sudo pacman -S --needed base-devel pkgconf gtk4 libadwaita
 ```
+
+### Build
 
 Build everything:
 
@@ -273,7 +350,7 @@ works.
 
 ## Usage
 
-### CLI — `almari`
+### CLI
 
 ```bash
 almari                       # table of user-facing applications
@@ -305,7 +382,7 @@ Notes:
 - `--source` and `--type` accept multiple values and apply to `list`, `sources`,
   `show` and `uninstall`.
 
-### TUI — `almari-tui`
+### TUI
 
 | Key | Action |
 | --- | --- |
@@ -325,7 +402,7 @@ Notes:
 The TUI restores the terminal around the uninstall command so `pkexec` password
 prompts work normally.
 
-### GUI — `almari-gui`
+### GUI
 
 A native GNOME (Adwaita) application; dark and light styles follow the system theme.
 
@@ -383,13 +460,16 @@ binaries, desktop entries); all other providers are implemented from their
 documented command output and covered by fixture tests. Nothing in the committed
 tests or fixtures depends on the host's real usernames or installed apps.
 
-## Known limitations & intentional deviations
+CI runs the same workspace build and test suite on every push and pull request; see
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
+## Known limitations
 
 - **Flatpak** uninstall uses `flatpak uninstall -y` and offers no dry-run simulation;
   the preview dialog shows the exact command and a warning instead. User and custom
   installation records use scope-qualified UIDs (`flatpak:<id>@user`,
   `flatpak:<id>@<installation>`); system records keep `flatpak:<id>`.
-- **dnf5 dry runs**: the blueprint's `dnf remove --setopt=tsflags=test` requires root
+- **dnf5 dry runs**: the test-mode `dnf remove --setopt=tsflags=test` requires root
   on dnf5; Almari falls back to `dnf remove --assumeno`, which prints the complete
   transaction preview and then aborts with exit code 1. That refusal is accepted as a
   successful preview only when packages were parsed. Protected packages are still
@@ -418,6 +498,24 @@ tests or fixtures depends on the host's real usernames or installed apps.
   `cargo build --locked`, so the COPR build environment needs access to the
   crates in `Cargo.lock` (or a vendor tarball).
 
+## Contributing
+
+Contributions are welcome — bug reports, provider fixes, documentation improvements,
+and packaging help are all appreciated.
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, coding guidelines,
+  and the pull request checklist.
+- Use the [issue templates](https://github.com/Snehishere/Almari/issues/new/choose)
+  to report bugs or request features.
+- By participating in this project, you agree to follow the
+  [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Security
+
+Please do **not** report security vulnerabilities through public issues. See
+[SECURITY.md](SECURITY.md) for the supported versions and the private reporting
+process.
+
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Almari is free and open source software, released under the [MIT License](LICENSE).
