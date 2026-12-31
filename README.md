@@ -693,10 +693,10 @@ CI runs the same workspace build and test suite on every push and pull request; 
   them to the XDG Trash (`trash-put`/`gio trash`); a permanent `rm` fallback is
   used only when no trash tool exists and is called out in the result.
 - **Packaging manifests**: the `v0.2.0` AUR checksums and Homebrew source archive
-  `sha256` are `SKIP` placeholders until the release assets exist; refresh them
-  from the release `SHA256SUMS` asset and tag source archive after publishing.
-  Offline builds (Homebrew/Flatpak) still need vendored Cargo crates where noted
-  in [`packaging/README.md`](packaging/README.md). The Fedora COPR spec builds with
+  `sha256` are pinned to the published release assets/tag. Refresh them when
+  releasing a new version. Offline builds (Homebrew/Flatpak) still need vendored
+  Cargo crates where noted in [`packaging/README.md`](packaging/README.md).
+  The Fedora COPR spec builds with
   `cargo build --locked`, so the COPR build environment needs access to the
   crates in `Cargo.lock` (or a vendor tarball).
 

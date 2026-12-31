@@ -17,10 +17,9 @@ optdepends=(
 )
 source_x86_64=("${url}/releases/download/v${pkgver}/almari-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("${url}/releases/download/v${pkgver}/almari-aarch64-unknown-linux-gnu.tar.gz")
-# Replace these with the digests from the v0.2.0 release SHA256SUMS asset
-# before submitting the updated PKGBUILD to the AUR.
-sha256sums_x86_64=('SKIP')
-sha256sums_aarch64=('SKIP')
+# Digests from the v0.2.0 release SHA256SUMS asset.
+sha256sums_x86_64=('6a50c4d1a50d0139cf4325385b88fb9d47f3613d4e74de5dfd2bc257656789fc')
+sha256sums_aarch64=('ec3715fa300dec62c0106678d5bf56ede9e7514c65a1087b6951fee83337738f')
 
 package() {
   install -Dm755 "${srcdir}/almari" "${pkgdir}/usr/bin/almari"
