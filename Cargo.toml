@@ -12,6 +12,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["Almari contributors"]
+repository = "https://github.com/Snehishere/Almari"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
