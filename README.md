@@ -195,9 +195,11 @@ frontends over the same core engine:
 - **Built-in onboarding**: a 4-step Quick Guide, embedded offline release notes
   (`almari changelog`, What's New dialogs), and orphaned `.desktop`/broken
   `~/.local/bin` symlink detection with Trash-based cleanup.
-- **Fixture-tested parsers**: 173 core unit tests, 10 provider-parser integration
-  tests and 10 CLI/TUI tests run against synthetic fixtures covering every provider
-  output format — no real host data in tests.
+- **Fixture-tested parsers**: 181 core unit tests, 10 provider-parser integration
+  tests, 5 CLI tests and 12 TUI tests (including `TestBackend` render checks at
+  140×40 and 80×24, sidebar overflow hints, mouse clicks/wheel and scrolling) run
+  against synthetic fixtures covering every provider output format — no real host
+  data in tests.
 
 ## Repository layout
 
@@ -530,38 +532,62 @@ Notes:
 
 ### TUI
 
+The terminal dashboard uses a clean three-pane layout with rounded panels
+(filters sidebar · application list · inspector), a top bar with the Almari
+version, active filter, app counts and an updates-available pill, an
+always-visible search bar, and a context-aware keycap footer. Navigation stays
+direct: arrows always move the app list, `Tab`/`←→` cycle through the sidebar
+filters (categories, then sources), and `Enter` opens a scrollable Details
+modal. Terminals narrower than 100 columns hide the right-hand inspector and
+rely on the Details modal.
+
 | Key | Action |
 | --- | --- |
-| `↑`/`k`, `↓`/`j` | Move selection |
-| `PgUp`/`PgDn`, `Home`/`End` (`g`/`G`) | Jump |
-| `Tab` / `→`/`l`, `Shift-Tab` / `←`/`h` | Next / previous filter chip |
-| `1`–`9`, `e`, `P`, `b` | Jump to a chip (All, GUI, CLI, Hybrid, Flatpak, Native, Dev tools, Distrobox, Other / System, **U**pdates, **P**inned, **B**roken) |
-| `/` | Edit live fuzzy search (`Enter`/`Esc` leave editing, `Ctrl+U` clear while editing) |
-| `Esc` | Clear the active search or dismiss the banner/dialog |
+| `↑`/`k`, `↓`/`j` | Move selection in the application list |
+| `PgUp`/`PgDn`, `Home`/`End` (`g`/`G`) | Jump in the application list |
+| `Tab` / `→`/`l`, `Shift+Tab` / `←`/`h` | Next / previous filter — cycles through categories, then every source, applying immediately |
+| `1`–`9`, `e`, `P`, `b` | Jump to a category (All … Other / System, **U**pdates, **P**inned, **B**roken) |
+| `/` | Focus the live fuzzy search bar (`Enter`/`Esc` leave, `Ctrl+U` clear while editing) |
+| `Esc` | Close the Details modal, clear the search, or dismiss the banner |
+| `Enter` | Open the scrollable Details modal (`↑↓`/`PgUp`/`PgDn` scroll, `Esc` closes) |
 | `s` | Cycle sort order (name → size → install date → source) |
 | `u` | Update the selected application (confirm modal with the exact command) |
 | `U` | Update All (skips pinned apps, grouped by provider) |
 | `R` | Re-check updates in the background |
 | `p` | Pin / unpin the selected application |
-| `c` | Copy the update/uninstall command to the clipboard |
+| `c` | Copy the update or uninstall command (the status line says which) |
 | `L` | Launch the selected GUI application |
 | `o` | Open the selected app's data/config folder |
 | `D` | Diff the latest snapshot against the current inventory |
 | `S` | Save a snapshot of the current inventory |
 | `W` | What's New release notes |
 | `?` | Quick Guide (first run) / shortcut help (`F1`) |
-| `x` or `Delete` | Build dry-run uninstall preview and open the confirmation modal |
+| `d`, `x` or `Delete` | Build the dry-run uninstall preview and open the confirmation modal |
 | `r` or `F5` | Rescan all providers |
 | `q`, `Ctrl+C` | Quit |
 | In preview: `Enter` | Confirm and run (protected apps require typing the package ID first) |
 | In preview: `Tab` | Toggle "Also remove user data/config" (off by default; moved to Trash) |
 | In preview: `Esc` | Cancel — nothing changes |
+| Mouse | Click a sidebar filter or app row to select it; the wheel scrolls the sidebar, list or Inspector under the pointer |
 
-The TUI opens with the built-in Quick Guide on first run, shows a dismissible
-What's New / Almari-update banner at the top, displays update badges
-(`3.2.1 → 3.3.0`) next to app names, and auto-checks for updates on an interval.
-It restores the terminal around uninstall/update commands so `pkexec` password
-prompts work normally.
+The sidebar lists categories (All, GUI, CLI, Hybrid, Flatpak, Native, Dev tools,
+Distrobox, Other / System, Updates, Pinned, Broken) and every **source** present
+in the inventory (Flatpak, DNF, AppImage, Distrobox, …) with right-aligned item
+counts and color-coded dots. When it overflows, a `▼ more · Tab` hint marks
+entries below and cycling with `Tab`/`←→` scrolls them into view. Each list row
+shows the name (with pinned/broken markers), a subtle description when space
+allows, the source as colored text, a colored version column (`↑ 1.2.3` in
+orange when an update is available, matching the GUI) and the right-aligned size; only the selected
+row is highlighted. The Inspector shows the selected app's full details and
+scrolls with the mouse wheel (with a `1-15/24` range in its title when content
+overflows). All modals (uninstall preview, Update, Update All, snapshots/diff,
+help, Details and the Quick Guide) are centered floating panels with rounded
+accent borders, and the bottom keycap bar updates its hints for search mode and
+open modals. The palette uses theme-safe defaults with colored source/type
+accents and standard Unicode symbols. The TUI opens with the Quick Guide on
+first run, shows a dismissible What's New / Almari-update banner, auto-checks
+updates on an interval, and restores the terminal around uninstall/update
+commands so `pkexec` password prompts work normally.
 
 ### GUI
 
@@ -592,8 +618,9 @@ A native GNOME (Adwaita) application; dark and light styles follow the system th
   field (package ID, version, install date, installed size, type, origin,
   executable, desktop file, icon, sources, UID, parent Distrobox container,
   leftover data paths), quick actions (**Launch**, **Open Data Folder**,
-  **Copy Command**), and the planned uninstall command (plus dry-run command when
-  the provider supports one) with a copy button.
+  **Copy Uninstall Command**, and **Copy Update Command** when an update is
+  available), and the planned uninstall command (plus dry-run command when the
+  provider supports one) with a copy button.
 - **Uninstall dialog**: dry-run preview with status and output, warnings and
   protected-component card, the packages that would be removed including reverse
   dependencies (with the target marked), the exact planned command, an
@@ -630,7 +657,7 @@ A native GNOME (Adwaita) application; dark and light styles follow the system th
 cargo test --workspace
 ```
 
-- `crates/core` — 173 unit tests plus 10 integration tests in
+- `crates/core` — 181 unit tests plus 10 integration tests in
   `crates/core/tests/update_parsers.rs`: every provider parser against 31 synthetic
   fixtures in `crates/core/tests/fixtures/`, per-provider update-check parsers
   (dnf, apt, pacman, zypper, apk, flatpak, snap, cargo install-update, npm, Homebrew),
@@ -644,9 +671,12 @@ cargo test --workspace
   broken `.desktop`/symlink detection, and cache snapshots with provider reports.
 - `crates/cli`: 5 tests covering argument parsing (global flags, uninstall options,
   v0.2.0 subcommands and flags), filter building and sort validation.
-- `crates/tui`: 5 tests covering the Updates/Pinned/Broken chip filters, sort
+- `crates/tui`: 12 tests covering the Updates/Pinned/Broken chip filters, sort
   cycling, v0.2.0 detail metadata/update rendering, update-plan lines with the Arch
-  partial-upgrade warning, and data-path selection.
+  partial-upgrade warning, data-path selection, sidebar source filtering and
+  and filter/source cycling, `TestBackend` render smoke tests of the wide (140×40)
+  and narrow (80×24) layouts, modals and contextual footer, the sidebar overflow
+  hint, mouse clicks and wheel scrolling.
 - `crates/gui`: `cargo check`/`cargo build` with no unit tests (UI logic lives in
   the core library).
 

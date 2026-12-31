@@ -81,6 +81,21 @@ impl FromStr for AppType {
     }
 }
 
+/// Semantic color tone shared by the GUI and TUI for source badges, dots and
+/// text accents. The concrete shades live in each frontend's palette, but the
+/// assignment from source to tone is defined once in [`SourceKind::tone`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SourceTone {
+    Blue,
+    Red,
+    Orange,
+    Green,
+    Teal,
+    Purple,
+    Yellow,
+    Gray,
+}
+
 /// Origin of an application record. The order of this enum is the order used
 /// when sorting/filtering sources in UIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -165,6 +180,30 @@ impl SourceKind {
             SourceKind::Homebrew => "Homebrew",
             SourceKind::LocalBin => "Local bin",
             SourceKind::DesktopOnly => "Desktop entry",
+        }
+    }
+
+    /// Shared color tone for this source. Both the GNOME GUI and the TUI
+    /// derive their source colors from this mapping so a source always has
+    /// the same color in both applications.
+    pub fn tone(self) -> SourceTone {
+        match self {
+            SourceKind::Dnf => SourceTone::Blue,
+            SourceKind::Apt => SourceTone::Red,
+            SourceKind::Pacman => SourceTone::Teal,
+            SourceKind::Zypper => SourceTone::Green,
+            SourceKind::Apk => SourceTone::Teal,
+            SourceKind::Nix => SourceTone::Purple,
+            SourceKind::Flatpak => SourceTone::Blue,
+            SourceKind::Snap => SourceTone::Orange,
+            SourceKind::AppImage => SourceTone::Orange,
+            SourceKind::Distrobox => SourceTone::Purple,
+            SourceKind::Cargo => SourceTone::Orange,
+            SourceKind::Pipx => SourceTone::Green,
+            SourceKind::Npm => SourceTone::Red,
+            SourceKind::Homebrew => SourceTone::Yellow,
+            SourceKind::LocalBin => SourceTone::Gray,
+            SourceKind::DesktopOnly => SourceTone::Gray,
         }
     }
 

@@ -54,8 +54,18 @@ impl AppSource for DesktopProvider {
     }
 }
 
-/// Convert a parsed desktop entry into an unmerged DesktopOnly record.
+/// Convert a parsed desktop entry into an inventory record.
+///
+/// Entries whose `Exec=` (or `TryExec=`) launches an existing `.AppImage`
+/// file are attributed to the AppImage provider (Issue #8): they keep the
+/// desktop file's display name, description, icon and categories, carry the
+/// AppImage binary's file size, and merge with the filesystem-scanned record
+/// via the canonical path. Entries pointing at a missing AppImage fall
+/// through to the broken/orphaned DesktopOnly record below.
 pub fn app_from_desktop_entry(entry: &DesktopEntry) -> InstalledApp {
+    if let Some(target) = super::appimage::appimage_exec_target(entry) {
+        return super::appimage::appimage_app_from_desktop_entry(entry, &target);
+    }
     let mut app = InstalledApp::new(SourceKind::DesktopOnly, &entry.id, &entry.name)
         .with_app_type(AppType::Gui)
         .with_optional_description(
@@ -188,6 +198,67 @@ mod tests {
         assert!(app.can_uninstall());
         assert_ne!(app.uninstall_cmd.first().map(String::as_str), Some("pkexec"));
         assert!(app.uninstall_cmd.iter().any(|arg| arg.ends_with("gone-app.desktop")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_entry_launching_existing_appimage_is_attributed_to_appimage() {
+        let root = unique_temp_dir("appimage-exec");
+        let user_dir = root.join("applications");
+        std::fs::create_dir_all(&user_dir).unwrap();
+
+        let appimage = root.join("GearLever AppImage").join("FolderPlay.AppImage");
+        std::fs::create_dir_all(appimage.parent().unwrap()).unwrap();
+        // Real AppImage header (ELF + AI\x02) — classification only requires
+        // the .AppImage extension and existence, but keep the bytes realistic.
+        let mut bytes = vec![0u8; 32];
+        bytes[0..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = 2;
+        bytes[5] = 1;
+        bytes[6] = 1;
+        bytes[8] = b'A';
+        bytes[9] = b'I';
+        bytes[10] = 0x02;
+        std::fs::write(&appimage, &bytes).unwrap();
+
+        // env wrapper + quoted path with spaces: must resolve cleanly.
+        let desktop_path = user_dir.join("folderplay.desktop");
+        std::fs::write(
+            &desktop_path,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=FolderPlay\nComment=Music folder player\nIcon=folderplay\nCategories=AudioVideo;\nExec=env FOO=1 \"{}\" %F\n",
+                appimage.display()
+            ),
+        )
+        .unwrap();
+
+        let provider = DesktopProvider::with_dirs(vec![user_dir.clone()]);
+        let apps = provider.scan().unwrap();
+        assert_eq!(apps.len(), 1);
+        let app = &apps[0];
+        assert_eq!(app.primary_source(), SourceKind::AppImage);
+        assert_eq!(app.uid, "appimage:FolderPlay.AppImage");
+        assert_eq!(app.name, "FolderPlay");
+        assert_eq!(app.description.as_deref(), Some("Music folder player"));
+        assert_eq!(app.icon_name.as_deref(), Some("folderplay"));
+        assert!(app.has_source(SourceKind::DesktopOnly));
+        assert_eq!(app.desktop_file.as_deref(), Some(desktop_path.as_path()));
+        assert_eq!(
+            app.exec_path.as_deref(),
+            Some(appimage.canonicalize().unwrap().to_string_lossy().as_ref())
+        );
+        // File size is reported from the AppImage binary.
+        assert_eq!(app.size.as_deref(), Some("32 B"));
+        assert!(!app.is_broken);
+        // Uninstall trashes both the AppImage and its desktop launcher.
+        assert!(app
+            .uninstall_cmd
+            .contains(&appimage.canonicalize().unwrap().to_string_lossy().into_owned()));
+        assert!(app
+            .uninstall_cmd
+            .contains(&desktop_path.to_string_lossy().into_owned()));
+        assert_ne!(app.uninstall_cmd.first().map(String::as_str), Some("pkexec"));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

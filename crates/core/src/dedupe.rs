@@ -1384,4 +1384,45 @@ kde-l10n /usr/share/locale/de/LC_MESSAGES/kde.mo\n";
         assert_eq!(out[0].name, "Notes");
         assert!(out[0].has_source(SourceKind::DesktopOnly));
     }
+
+    #[test]
+    fn appimage_from_desktop_and_dir_scan_deduplicates_preserving_metadata_and_size() {
+        let runner = ProgramRunner::new(&[]);
+        // DesktopProvider runs first and emits an AppImage record with rich
+        // desktop metadata + binary size.
+        let mut from_desktop = InstalledApp::new(
+            SourceKind::AppImage,
+            "CoolApp-1.0.0.AppImage",
+            "Cool App",
+        )
+        .with_app_type(AppType::Gui)
+        .with_version("1.0.0")
+        .with_size("48.2 MiB")
+        .with_description("Friendly portable app")
+        .with_icon("coolapp")
+        .with_exec_path("/home/user/AppImages/CoolApp-1.0.0.AppImage")
+        .with_desktop_file(PathBuf::from("/home/user/.local/share/applications/coolapp.desktop"));
+        from_desktop.add_source(SourceKind::DesktopOnly);
+
+        // AppImageProvider discovers the same canonical file.
+        let from_dir = InstalledApp::new(
+            SourceKind::AppImage,
+            "CoolApp-1.0.0.AppImage",
+            "CoolApp",
+        )
+        .with_app_type(AppType::Gui)
+        .with_version("1.0.0")
+        .with_size("48.2 MiB")
+        .with_exec_path("/home/user/AppImages/CoolApp-1.0.0.AppImage");
+
+        let out = deduplicate(vec![from_desktop, from_dir], &[], &runner);
+        assert_eq!(out.len(), 1);
+        let app = &out[0];
+        assert_eq!(app.primary_source(), SourceKind::AppImage);
+        assert_eq!(app.name, "Cool App");
+        assert_eq!(app.description.as_deref(), Some("Friendly portable app"));
+        assert_eq!(app.icon_name.as_deref(), Some("coolapp"));
+        assert_eq!(app.size.as_deref(), Some("48.2 MiB"));
+        assert!(app.has_source(SourceKind::DesktopOnly));
+    }
 }

@@ -17,9 +17,7 @@ use almari::exec::SystemRunner;
 use almari::export::{export_inventory, write_export, ExportFormat};
 use almari::filter::{fuzzy_score_app, SortKey};
 use almari::guide::GUIDE_STEPS;
-use almari::model::{
-    shell_join, AppType, InstalledApp, SourceKind, UninstallPlan, UninstallResult,
-};
+use almari::model::{AppType, InstalledApp, SourceKind, UninstallPlan, UninstallResult};
 use almari::providers::ProviderReport;
 use almari::self_update::{apply_self_update, check_self_update, should_auto_apply, SelfUpdateStatus};
 use almari::snapshot::{
@@ -230,10 +228,10 @@ fn build_ui(app: &adw::Application) {
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title(APP_NAME)
-        .default_width(1200)
-        .default_height(760)
-        .width_request(680)
-        .height_request(460)
+        .default_width(1120)
+        .default_height(720)
+        .width_request(620)
+        .height_request(420)
         .build();
     style::watch_color_scheme(&window);
 
@@ -249,7 +247,7 @@ fn build_ui(app: &adw::Application) {
     let window_title = adw::WindowTitle::new(APP_NAME, "Scanning applications…");
     let search_entry = gtk::SearchEntry::builder()
         .placeholder_text("Search applications")
-        .width_request(320)
+        .width_request(260)
         .build();
     let title_stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
@@ -412,10 +410,10 @@ fn build_ui(app: &adw::Application) {
     sort_dropdown.set_valign(gtk::Align::Center);
 
     let list_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    list_header.set_margin_top(10);
-    list_header.set_margin_bottom(8);
-    list_header.set_margin_start(16);
-    list_header.set_margin_end(16);
+    list_header.set_margin_top(6);
+    list_header.set_margin_bottom(6);
+    list_header.set_margin_start(12);
+    list_header.set_margin_end(12);
     list_header.append(&list_count);
     let header_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     header_spacer.set_hexpand(true);
@@ -423,7 +421,7 @@ fn build_ui(app: &adw::Application) {
     list_header.append(&sort_dropdown);
 
     let list_pane = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    list_pane.set_size_request(340, -1);
+    list_pane.set_size_request(300, -1);
     list_pane.append(&list_header);
     list_pane.append(&list_stack);
 
@@ -462,7 +460,7 @@ fn build_ui(app: &adw::Application) {
     paned.set_shrink_start_child(false);
     paned.set_resize_end_child(true);
     paned.set_shrink_end_child(false);
-    paned.set_position(430);
+    paned.set_position(380);
     paned.set_wide_handle(true);
     paned.set_vexpand(true);
 
@@ -734,7 +732,7 @@ fn wire_ui(ctx: &Rc<Ctx>, factory: &gtk::SignalListItemFactory, _menu: &gio::Men
                 return;
             };
             let placeholder = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            placeholder.set_size_request(-1, 52);
+            placeholder.set_size_request(-1, 44);
             item.set_child(Some(&placeholder));
         });
     }
@@ -761,7 +759,7 @@ fn wire_ui(ctx: &Rc<Ctx>, factory: &gtk::SignalListItemFactory, _menu: &gio::Men
         factory.connect_unbind(|_, object| {
             if let Some(item) = object.downcast_ref::<gtk::ListItem>() {
                 let placeholder = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                placeholder.set_size_request(-1, 52);
+                placeholder.set_size_request(-1, 44);
                 item.set_child(Some(&placeholder));
             }
         });
@@ -1625,8 +1623,8 @@ fn show_uninstall_dialog(ctx: &Rc<Ctx>, app: &InstalledApp, plan: UninstallPlan)
 
     let dialog = adw::Dialog::builder()
         .title(format!("Uninstall {}", app.name))
-        .content_width(580)
-        .content_height(660)
+        .content_width(540)
+        .content_height(600)
         .can_close(true)
         .build();
 
@@ -1653,9 +1651,9 @@ fn show_uninstall_dialog(ctx: &Rc<Ctx>, app: &InstalledApp, plan: UninstallPlan)
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 16);
     content.set_margin_top(8);
-    content.set_margin_bottom(16);
-    content.set_margin_start(20);
-    content.set_margin_end(20);
+    content.set_margin_bottom(12);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
 
     // Identity
     let identity = gtk::Box::new(gtk::Orientation::Horizontal, 14);
@@ -1975,7 +1973,7 @@ fn show_uninstall_dialog(ctx: &Rc<Ctx>, app: &InstalledApp, plan: UninstallPlan)
         let output_scroll = gtk::ScrolledWindow::new();
         output_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         output_scroll.set_propagate_natural_height(true);
-        output_scroll.set_max_content_height(170);
+        output_scroll.set_max_content_height(140);
         output_scroll.set_child(Some(&text_view));
         output_scroll.add_css_class("info-card");
         expander.set_child(Some(&output_scroll));
@@ -1989,10 +1987,10 @@ fn show_uninstall_dialog(ctx: &Rc<Ctx>, app: &InstalledApp, plan: UninstallPlan)
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     footer.set_halign(gtk::Align::End);
-    footer.set_margin_top(10);
-    footer.set_margin_bottom(16);
-    footer.set_margin_start(20);
-    footer.set_margin_end(20);
+    footer.set_margin_top(8);
+    footer.set_margin_bottom(12);
+    footer.set_margin_start(16);
+    footer.set_margin_end(16);
     let cancel_button = gtk::Button::with_label("Cancel");
     let uninstall_button = gtk::Button::builder()
         .label(if plan.protected {
@@ -2568,8 +2566,8 @@ fn show_single_update_dialog(ctx: &Rc<Ctx>, uid: &str) {
 
     let dialog = adw::Dialog::builder()
         .title(format!("Update {}", plan.name))
-        .content_width(560)
-        .content_height(500)
+        .content_width(520)
+        .content_height(460)
         .can_close(true)
         .build();
     let toolbar = adw::ToolbarView::new();
@@ -2577,10 +2575,10 @@ fn show_single_update_dialog(ctx: &Rc<Ctx>, uid: &str) {
     toolbar.add_top_bar(&header);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    content.set_margin_top(18);
-    content.set_margin_bottom(18);
-    content.set_margin_start(22);
-    content.set_margin_end(22);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
 
     let version_line = format!(
         "{}  →  {}",
@@ -2658,10 +2656,10 @@ fn show_single_update_dialog(ctx: &Rc<Ctx>, uid: &str) {
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     footer.set_halign(gtk::Align::End);
-    footer.set_margin_top(10);
-    footer.set_margin_bottom(16);
-    footer.set_margin_start(22);
-    footer.set_margin_end(22);
+    footer.set_margin_top(8);
+    footer.set_margin_bottom(12);
+    footer.set_margin_start(16);
+    footer.set_margin_end(16);
     let cancel_button = gtk::Button::with_label("Cancel");
     let update_button = gtk::Button::with_label("Update");
     update_button.add_css_class("pill");
@@ -2845,8 +2843,8 @@ fn show_update_all_dialog(ctx: &Rc<Ctx>) {
 
     let dialog = adw::Dialog::builder()
         .title("Update All")
-        .content_width(620)
-        .content_height(620)
+        .content_width(560)
+        .content_height(540)
         .can_close(true)
         .build();
     let toolbar = adw::ToolbarView::new();
@@ -2854,10 +2852,10 @@ fn show_update_all_dialog(ctx: &Rc<Ctx>) {
     toolbar.add_top_bar(&header);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(16);
-    content.set_margin_bottom(16);
-    content.set_margin_start(22);
-    content.set_margin_end(22);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
 
     content.append(&view::wrap_label(
         &format!(
@@ -2924,10 +2922,10 @@ fn show_update_all_dialog(ctx: &Rc<Ctx>) {
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     footer.set_halign(gtk::Align::End);
-    footer.set_margin_top(10);
-    footer.set_margin_bottom(16);
-    footer.set_margin_start(22);
-    footer.set_margin_end(22);
+    footer.set_margin_top(8);
+    footer.set_margin_bottom(12);
+    footer.set_margin_start(16);
+    footer.set_margin_end(16);
     let cancel_button = gtk::Button::with_label("Cancel");
     let confirm_button = gtk::Button::with_label("Update All");
     confirm_button.add_css_class("pill");
@@ -3058,8 +3056,8 @@ fn show_self_update_command(ctx: &Rc<Ctx>, status: &SelfUpdateStatus) {
 
     let dialog = adw::Dialog::builder()
         .title("Update Almari")
-        .content_width(560)
-        .content_height(340)
+        .content_width(500)
+        .content_height(300)
         .can_close(true)
         .build();
     let toolbar = adw::ToolbarView::new();
@@ -3067,10 +3065,10 @@ fn show_self_update_command(ctx: &Rc<Ctx>, status: &SelfUpdateStatus) {
     toolbar.add_top_bar(&header);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 14);
-    content.set_margin_top(18);
-    content.set_margin_bottom(18);
-    content.set_margin_start(22);
-    content.set_margin_end(22);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(16);
+    content.set_margin_end(16);
     content.append(&view::wrap_label(
         &format!(
             "Almari v{} is installed via {}. Almari never overwrites system-managed binaries; upgrade it with your package manager.",
@@ -3099,10 +3097,10 @@ fn show_self_update_command(ctx: &Rc<Ctx>, status: &SelfUpdateStatus) {
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     footer.set_halign(gtk::Align::End);
     footer.set_margin_top(8);
-    footer.set_margin_bottom(16);
-    footer.set_margin_start(22);
-    footer.set_margin_end(22);
-    let copy_button = gtk::Button::with_label("Copy Command");
+    footer.set_margin_bottom(12);
+    footer.set_margin_start(16);
+    footer.set_margin_end(16);
+    let copy_button = gtk::Button::with_label("Copy Uninstall Command");
     let close_button = gtk::Button::with_label("Close");
     close_button.add_css_class("suggested-action");
     footer.append(&copy_button);
@@ -3196,10 +3194,10 @@ fn show_text_dialog(
     toolbar.add_top_bar(&header);
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_top(16);
-    root.set_margin_bottom(16);
-    root.set_margin_start(20);
-    root.set_margin_end(20);
+    root.set_margin_top(12);
+    root.set_margin_bottom(12);
+    root.set_margin_start(16);
+    root.set_margin_end(16);
     root.append(&view::wrap_label(heading, &["title-3"]));
 
     let text_view = gtk::TextView::new();
@@ -3278,8 +3276,8 @@ fn show_preferences_dialog(ctx: &Rc<Ctx>) {
 
     let dialog = adw::Dialog::builder()
         .title("Preferences")
-        .content_width(620)
-        .content_height(640)
+        .content_width(560)
+        .content_height(560)
         .can_close(true)
         .build();
     let toolbar = adw::ToolbarView::new();
@@ -3287,8 +3285,8 @@ fn show_preferences_dialog(ctx: &Rc<Ctx>) {
     toolbar.add_top_bar(&header);
 
     let page = adw::PreferencesPage::new();
-    page.set_margin_top(12);
-    page.set_margin_bottom(24);
+    page.set_margin_top(8);
+    page.set_margin_bottom(16);
 
     let updates_group = adw::PreferencesGroup::builder()
         .title("Application Updates")
@@ -3375,8 +3373,8 @@ fn show_whats_new_dialog(ctx: &Rc<Ctx>, mark_seen: bool) {
 
     let dialog = adw::Dialog::builder()
         .title(title.clone())
-        .content_width(620)
-        .content_height(620)
+        .content_width(560)
+        .content_height(540)
         .can_close(true)
         .build();
     let toolbar = adw::ToolbarView::new();
@@ -3384,10 +3382,10 @@ fn show_whats_new_dialog(ctx: &Rc<Ctx>, mark_seen: bool) {
     toolbar.add_top_bar(&header);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(18);
-    content.set_margin_bottom(18);
-    content.set_margin_start(24);
-    content.set_margin_end(24);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(18);
+    content.set_margin_end(18);
     content.append(&view::wrap_label(release.title, &["title-1"]));
     content.append(&view::wrap_label(
         &format!("Released {} — {}", release.date, release.summary),
@@ -3485,10 +3483,10 @@ fn show_guide_dialog(ctx: &Rc<Ctx>, first_run: bool) {
     toolbar.add_top_bar(&header);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    content.set_margin_top(18);
-    content.set_margin_bottom(18);
-    content.set_margin_start(24);
-    content.set_margin_end(24);
+    content.set_margin_top(12);
+    content.set_margin_bottom(12);
+    content.set_margin_start(18);
+    content.set_margin_end(18);
 
     let progress = gtk::Label::new(None);
     progress.set_xalign(0.0);
@@ -3516,10 +3514,10 @@ fn show_guide_dialog(ctx: &Rc<Ctx>, first_run: bool) {
     toolbar.set_content(Some(&content));
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    footer.set_margin_top(10);
-    footer.set_margin_bottom(16);
-    footer.set_margin_start(24);
-    footer.set_margin_end(24);
+    footer.set_margin_top(8);
+    footer.set_margin_bottom(12);
+    footer.set_margin_start(18);
+    footer.set_margin_end(18);
     let skip_button = gtk::Button::with_label("Skip");
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
@@ -3636,7 +3634,7 @@ fn launch_app(ctx: &Rc<Ctx>, uid: &str) {
         return;
     };
     if !matches!(app.app_type, AppType::Gui | AppType::Hybrid) {
-        toast(ctx, "Only GUI applications can be launched — use Copy Command for CLI tools");
+        toast(ctx, "Only GUI applications can be launched — use Copy Uninstall Command for CLI tools");
         return;
     }
     if let Some(desktop) = app.desktop_file.as_ref() {
@@ -3688,22 +3686,26 @@ fn open_data_folder(ctx: &Rc<Ctx>, uid: &str) {
     }
 }
 
-fn copy_app_command(ctx: &Rc<Ctx>, uid: &str) {
+fn copy_uninstall_command(ctx: &Rc<Ctx>, uid: &str) {
     let Some(app) = ctx.app_by_uid(uid) else {
         return;
     };
-    let text = if let Some(info) = app.update_info.as_ref() {
-        if !info.update_cmd.is_empty() {
-            Some(shell_join(&info.update_cmd))
-        } else {
-            app.uninstall_display()
-        }
-    } else {
-        app.uninstall_display()
-    };
-    match text {
+    match app.uninstall_display() {
         Some(command) => ctx.copy_text(&command),
-        None => toast(ctx, "No update or uninstall command is available"),
+        None => toast(ctx, "No uninstall command is available for this application"),
+    }
+}
+
+fn copy_update_command(ctx: &Rc<Ctx>, uid: &str) {
+    let Some(app) = ctx.app_by_uid(uid) else {
+        return;
+    };
+    let display = app
+        .update_available()
+        .and_then(|info| info.update_display());
+    match display {
+        Some(command) => ctx.copy_text(&command),
+        None => toast(ctx, "No update command is available for this application"),
     }
 }
 
@@ -3774,8 +3776,8 @@ fn show_help(ctx: &Rc<Ctx>) {
     toolbar.add_top_bar(&header);
 
     let page = adw::PreferencesPage::new();
-    page.set_margin_top(12);
-    page.set_margin_bottom(24);
+    page.set_margin_top(8);
+    page.set_margin_bottom(16);
 
     let groups: [(&str, &[(&str, &str)]); 3] = [
         (

@@ -2,7 +2,7 @@
 
 use crate::Ctx;
 use adw::prelude::*;
-use almari::model::{AppType, InstalledApp, SourceKind};
+use almari::model::{AppType, InstalledApp, SourceKind, SourceTone};
 use almari::uninstall::protected_reason;
 use gtk::gdk;
 use gtk::prelude::*;
@@ -10,23 +10,15 @@ use libadwaita as adw;
 use std::rc::Rc;
 
 pub fn source_color_class(source: SourceKind) -> &'static str {
-    match source {
-        SourceKind::Dnf => "c-blue",
-        SourceKind::Apt => "c-red",
-        SourceKind::Pacman => "c-teal",
-        SourceKind::Zypper => "c-green",
-        SourceKind::Apk => "c-teal",
-        SourceKind::Nix => "c-purple",
-        SourceKind::Flatpak => "c-blue",
-        SourceKind::Snap => "c-orange",
-        SourceKind::AppImage => "c-orange",
-        SourceKind::Distrobox => "c-purple",
-        SourceKind::Cargo => "c-orange",
-        SourceKind::Pipx => "c-green",
-        SourceKind::Npm => "c-red",
-        SourceKind::Homebrew => "c-yellow",
-        SourceKind::LocalBin => "c-gray",
-        SourceKind::DesktopOnly => "c-gray",
+    match source.tone() {
+        SourceTone::Blue => "c-blue",
+        SourceTone::Red => "c-red",
+        SourceTone::Orange => "c-orange",
+        SourceTone::Green => "c-green",
+        SourceTone::Teal => "c-teal",
+        SourceTone::Purple => "c-purple",
+        SourceTone::Yellow => "c-yellow",
+        SourceTone::Gray => "c-gray",
     }
 }
 
@@ -136,10 +128,10 @@ pub fn badge_flow() -> gtk::FlowBox {
 fn action_flow() -> gtk::FlowBox {
     let flow = gtk::FlowBox::new();
     flow.set_selection_mode(gtk::SelectionMode::None);
-    flow.set_column_spacing(8);
-    flow.set_row_spacing(8);
+    flow.set_column_spacing(6);
+    flow.set_row_spacing(6);
     flow.set_min_children_per_line(1);
-    flow.set_max_children_per_line(4);
+    flow.set_max_children_per_line(6);
     flow.set_homogeneous(false);
     flow.set_valign(gtk::Align::Start);
     flow.set_halign(gtk::Align::Start);
@@ -189,10 +181,10 @@ fn extra_badges(app: &InstalledApp, pinned: bool) -> Vec<gtk::Label> {
 pub fn build_app_row(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
     let pinned = ctx.s.borrow().config.is_pinned(&app.uid);
 
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     row.add_css_class("app-row");
 
-    let icon = app_icon(app.icon_name.as_deref(), app.app_type, 40);
+    let icon = app_icon(app.icon_name.as_deref(), app.app_type, 30);
     icon.set_valign(gtk::Align::Center);
     row.append(&icon);
 
@@ -228,7 +220,7 @@ pub fn build_app_row(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
     text_col.append(&summary);
     row.append(&text_col);
 
-    let end_col = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let end_col = gtk::Box::new(gtk::Orientation::Vertical, 2);
     end_col.set_valign(gtk::Align::Center);
     end_col.set_halign(gtk::Align::End);
 
@@ -281,23 +273,23 @@ fn add_field(group: &adw::PreferencesGroup, field: &str, value: Option<&str>) {
 pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
     let pinned = ctx.s.borrow().config.is_pinned(&app.uid);
 
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    root.set_margin_top(18);
-    root.set_margin_bottom(30);
-    root.set_margin_start(24);
-    root.set_margin_end(24);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.set_margin_top(12);
+    root.set_margin_bottom(18);
+    root.set_margin_start(16);
+    root.set_margin_end(16);
 
     // --- hero -------------------------------------------------------------
-    let hero = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    let hero = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let icon_wrap = gtk::Box::new(gtk::Orientation::Vertical, 0);
     icon_wrap.add_css_class("app-icon-hero");
     icon_wrap.set_valign(gtk::Align::Start);
-    icon_wrap.append(&app_icon(app.icon_name.as_deref(), app.app_type, 64));
+    icon_wrap.append(&app_icon(app.icon_name.as_deref(), app.app_type, 48));
     hero.append(&icon_wrap);
 
-    let head = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let head = gtk::Box::new(gtk::Orientation::Vertical, 2);
     head.set_hexpand(true);
-    let name = wrap_label(&app.name, &["title-1"]);
+    let name = wrap_label(&app.name, &["title-2"]);
     head.append(&name);
 
     let mut id_text = app.id.clone();
@@ -371,10 +363,10 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
             info.available_version.clone()
         };
 
-        let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
         card.add_css_class("warning-card");
 
-        let heading_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let heading_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let icon = gtk::Image::from_icon_name("software-update-available-symbolic");
         icon.set_valign(gtk::Align::Start);
         icon.set_margin_top(2);
@@ -401,7 +393,7 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
             card.append(&command_label);
         }
 
-        let update_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let update_actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         update_actions.set_halign(gtk::Align::Start);
         let update_button = labeled_button("software-update-available-symbolic", "Update…");
         update_button.add_css_class("pill");
@@ -443,7 +435,7 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
     // --- primary action row: uninstall + pin ------------------------------
     let can_uninstall = app.can_uninstall();
     let primary_source = app.primary_source();
-    let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let button = gtk::Button::new();
     button.add_css_class("pill");
     if can_uninstall {
@@ -538,19 +530,38 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
         quick_flow.insert(&open_button, -1);
     }
     {
-        let copy_button = labeled_button("edit-copy-symbolic", "Copy Command");
+        let copy_button = labeled_button("edit-copy-symbolic", "Copy Uninstall Command");
         copy_button.add_css_class("pill");
-        copy_button.set_tooltip_text(Some(
-            "Copy the update command, or the uninstall command when no update is available",
-        ));
+        copy_button.set_sensitive(can_uninstall);
+        copy_button.set_tooltip_text(Some("Copy the exact command used to uninstall this application"));
         {
             let ctx_click = Rc::clone(ctx);
             let uid = app.uid.clone();
             copy_button.connect_clicked(move |_| {
-                crate::copy_app_command(&ctx_click, &uid);
+                crate::copy_uninstall_command(&ctx_click, &uid);
             });
         }
         quick_flow.insert(&copy_button, -1);
+    }
+    if let Some(info) = app.update_available() {
+        if info.update_display().is_some() {
+            let copy_update = labeled_button(
+                "software-update-available-symbolic",
+                "Copy Update Command",
+            );
+            copy_update.add_css_class("pill");
+            copy_update.set_tooltip_text(Some(
+                "Copy the exact command used to update this application",
+            ));
+            {
+                let ctx_click = Rc::clone(ctx);
+                let uid = app.uid.clone();
+                copy_update.connect_clicked(move |_| {
+                    crate::copy_update_command(&ctx_click, &uid);
+                });
+            }
+            quick_flow.insert(&copy_update, -1);
+        }
     }
     root.append(&quick_flow);
 
@@ -609,7 +620,7 @@ pub fn build_detail(ctx: &Rc<Ctx>, app: &InstalledApp) -> gtk::Widget {
     let data_paths = crate::app_data_paths(app);
     if !data_paths.is_empty() {
         let data_group = adw::PreferencesGroup::builder()
-            .title("User data & config")
+            .title("User data &amp; config")
             .description(
                 "Detected leftover directories for this application. They are only removed if you explicitly opt in during uninstall.",
             )

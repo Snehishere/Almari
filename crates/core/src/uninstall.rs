@@ -396,8 +396,13 @@ pub fn build_uninstall_plan(app: &InstalledApp, runner: &dyn CommandRunner) -> U
         ));
     }
     if can_uninstall && source == SourceKind::AppImage {
+        let desktop_note = if app.desktop_file.is_some() {
+            " Its desktop launcher is removed with it."
+        } else {
+            ""
+        };
         warnings.push(format!(
-            "AppImages are single user files outside any package database; uninstalling only removes the AppImage file `{}` (moved to the trash when available).",
+            "AppImages are single user files outside any package database; uninstalling only removes the AppImage file `{}` (moved to the trash when available).{desktop_note}",
             app.exec_path.as_deref().unwrap_or(&app.id)
         ));
     }

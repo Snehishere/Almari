@@ -575,7 +575,7 @@ fn resolve_command_path(command: &str) -> Option<String> {
 
 /// Extract the primary executable token from an `Exec=` argv, stripping a
 /// leading `env [flags] VAR=value ...` wrapper when present.
-fn primary_exec_command(argv: &[String]) -> Option<String> {
+pub(crate) fn primary_exec_command(argv: &[String]) -> Option<String> {
     let mut index = 0;
     if argv
         .first()

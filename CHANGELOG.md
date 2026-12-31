@@ -76,6 +76,35 @@ history, and can update itself.
   tutorial, update-check timestamps).
 - **Live snapshot cache schema `v3`** with update metadata; cache files from older
   versions are ignored gracefully.
+- **AppImage detection (Issue #8)**: scans `~/AppImages` (Gear Lever default),
+  `~/Applications` (AppImageLauncher), `~/.local/share/appimages`, `~/.local/bin`
+  and top-level `~/Downloads`, plus custom `appimage_dirs` from `config.toml`
+  (leading `~/` expanded). Extension matching is case-insensitive
+  (`.AppImage`/`.appimage`), symlinks resolving to regular files are followed
+  safely, and `.desktop` entries whose `Exec=`/`TryExec=` launches an existing
+  `.AppImage` (quoted paths, spaces and `env VAR=val` wrappers handled) are
+  attributed to the **AppImage** provider, deduplicated by canonical path while
+  preserving display name, description, icon and desktop launcher, and enriched
+  with the AppImage binary's file size. Entries pointing at a missing AppImage
+  stay flagged as broken/orphaned desktop entries.
+- **Redesigned TUI (Superfile-inspired)**: three-pane layout with rounded
+  panels (filters sidebar with categories + sources and counts, application list
+  with colored source/version columns, update indicators and sizes, inspector),
+  a top bar with version, active filter, counts and updates pill, an
+  always-visible search bar, a context-aware keycap footer, centered rounded
+  modals, and a responsive narrow mode (<100 cols) that collapses the inspector
+  into an `Enter`-toggled scrollable Details modal. Navigation stays natural
+  like the previous release (`↑↓` always moves the list, `Tab`/`←→` cycle
+  filters and sources with immediate filtering); the sidebar shows a `▼ more`
+  hint when it overflows, the Inspector scrolls (wheel / Details modal keys),
+  and mouse click + wheel support selects rows and scrolls panes. Source
+  colors and the Adwaita dark palette now come from the same shared
+  `SourceKind::tone()` mapping as the GUI (updates use the GUI's orange badge
+  color), so sources and statuses look identical in both apps.
+- **GUI refinements**: more compact sizing across buttons, rows, cards and
+  dialogs; explicit **Copy Uninstall Command** and **Copy Update Command** quick
+  actions instead of a single ambiguous copy button; escaped `&` in the
+  “User data & config” section title.
 
 ### Changed
 
@@ -99,8 +128,10 @@ history, and can update itself.
 
 ### Testing
 
-- 173 core unit tests, 10 provider-parser integration tests over 10 new synthetic
-  fixtures, 5 CLI tests and 5 TUI tests; the workspace builds with zero warnings.
+- 181 core unit tests, 10 provider-parser integration tests over 10 new synthetic
+  fixtures, 5 CLI tests and 12 TUI tests (including render smoke tests at 140×40
+  and 80×24, overflow hints, mouse input and scrolling); the workspace builds with
+  zero warnings.
 
 ## [0.1.0] - 2026-12-28
 

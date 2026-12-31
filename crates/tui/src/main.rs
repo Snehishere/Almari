@@ -23,7 +23,7 @@ use almari::filter::{
 };
 use almari::guide::GUIDE_STEPS;
 use almari::model::{
-    shell_join, AppType, InstalledApp, SourceKind, UninstallPlan, UninstallResult,
+    shell_join, AppType, InstalledApp, SourceKind, SourceTone, UninstallPlan, UninstallResult,
 };
 use almari::self_update::{check_self_update, SelfUpdateStatus};
 use almari::snapshot::{
@@ -37,13 +37,15 @@ use almari::update::{
     execute_update, execute_update_all, UpdateAllPlan, UpdateCheckReport, UpdatePlan,
 };
 use almari::{scan_all, AlmariConfig};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Cell, Clear, Paragraph, Row, Table, TableState, Tabs, Wrap,
-};
+use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -56,17 +58,25 @@ use std::time::Duration;
 // ---------------------------------------------------------------------------
 // Palette
 // ---------------------------------------------------------------------------
+//
+// The TUI palette mirrors the GNOME GUI's Adwaita dark-theme colors (see
+// crates/gui/src/style.rs) so a given source, status or update looks the same
+// in both applications. Content uses foreground colors only; backgrounds are
+// reserved for the selected row and subtle keycap chips so unselected rows
+// never look highlighted. Standard Unicode symbols (● ▸ ↑ ✓ ✕ ─ …) are used
+// so nothing renders as a missing glyph on a fresh install.
 
-const ACCENT: Color = Color::Rgb(120, 170, 255);
-const DIM: Color = Color::Rgb(130, 134, 150);
-const TEXT: Color = Color::Rgb(232, 234, 240);
-const BG_SELECTED: Color = Color::Rgb(44, 62, 92);
-const BG_SEARCH: Color = Color::Rgb(34, 38, 50);
-const BG_MODAL: Color = Color::Rgb(24, 26, 34);
-const YELLOW: Color = Color::Rgb(240, 196, 90);
-const RED: Color = Color::Rgb(240, 110, 110);
-const GREEN: Color = Color::Rgb(130, 210, 140);
-const ORANGE: Color = Color::Rgb(240, 160, 90);
+const ACCENT: Color = Color::Rgb(98, 160, 234); // GUI c-blue dot #62a0ea
+const DIM: Color = Color::Rgb(154, 153, 150); // GUI gray #9a9996
+const TEXT: Color = Color::Reset;
+const YELLOW: Color = Color::Rgb(248, 228, 92); // GUI c-yellow text #f8e45c
+const RED: Color = Color::Rgb(255, 143, 135); // GUI c-red text #ff8f87
+const GREEN: Color = Color::Rgb(143, 240, 164); // GUI success text #8ff0a4
+const ORANGE: Color = Color::Rgb(255, 190, 111); // GUI c-orange text #ffbe6f
+const SELECT_BG: Color = Color::Rgb(44, 62, 92); // subtle accent-tinted row
+const SELECT_FG: Color = Color::Rgb(255, 255, 255);
+const KEY_BG: Color = Color::Rgb(58, 60, 68);
+const KEY_FG: Color = Color::Rgb(232, 234, 240);
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -74,34 +84,24 @@ fn spinner(tick: usize) -> &'static str {
     SPINNER[tick % SPINNER.len()]
 }
 
-fn source_color(source: SourceKind) -> Color {
-    match source {
-        SourceKind::Dnf => Color::Rgb(96, 150, 235),
-        SourceKind::Apt => Color::Rgb(235, 110, 95),
-        SourceKind::Pacman => Color::Rgb(80, 190, 210),
-        SourceKind::Zypper => Color::Rgb(120, 205, 125),
-        SourceKind::Apk => Color::Rgb(90, 200, 175),
-        SourceKind::Nix => Color::Rgb(140, 160, 245),
-        SourceKind::Flatpak => Color::Rgb(95, 175, 250),
-        SourceKind::Snap => Color::Rgb(180, 130, 245),
-        SourceKind::AppImage => Color::Rgb(110, 210, 150),
-        SourceKind::Distrobox => Color::Rgb(250, 170, 70),
-        SourceKind::Cargo => Color::Rgb(240, 150, 95),
-        SourceKind::Pipx => Color::Rgb(95, 205, 190),
-        SourceKind::Npm => Color::Rgb(240, 105, 105),
-        SourceKind::Homebrew => Color::Rgb(225, 185, 95),
-        SourceKind::LocalBin => Color::Rgb(175, 175, 190),
-        SourceKind::DesktopOnly => Color::Rgb(145, 150, 190),
+/// GUI dark-theme badge text colors for each shared source tone.
+fn tone_color(tone: SourceTone) -> Color {
+    match tone {
+        SourceTone::Blue => Color::Rgb(153, 193, 241),   // #99c1f1
+        SourceTone::Red => Color::Rgb(255, 143, 135),    // #ff8f87
+        SourceTone::Orange => Color::Rgb(255, 190, 111), // #ffbe6f
+        SourceTone::Green => Color::Rgb(143, 240, 164),  // #8ff0a4
+        SourceTone::Teal => Color::Rgb(139, 224, 238),   // #8be0ee
+        SourceTone::Purple => Color::Rgb(220, 138, 221), // #dc8add
+        SourceTone::Yellow => Color::Rgb(248, 228, 92),  // #f8e45c
+        SourceTone::Gray => Color::Rgb(212, 211, 216),   // #d4d3d8
     }
 }
 
-fn app_type_color(app_type: AppType) -> Color {
-    match app_type {
-        AppType::Gui => Color::Rgb(150, 195, 255),
-        AppType::Cli => Color::Rgb(160, 220, 170),
-        AppType::Container => ORANGE,
-        AppType::Hybrid => Color::Rgb(220, 180, 250),
-    }
+/// Foreground accent color for a source (used for colored text, never as a
+/// filled row background so unselected rows don't look highlighted).
+fn source_color(source: SourceKind) -> Color {
+    tone_color(source.tone())
 }
 
 // ---------------------------------------------------------------------------
@@ -187,6 +187,29 @@ impl Chip {
             Chip::Broken => app.is_broken,
         }
     }
+}
+
+/// One entry in the left sidebar: a category chip or a source filter.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SidebarItem {
+    Category(Chip),
+    Source(SourceKind),
+}
+
+/// A rendered row of the sidebar (section header or selectable item).
+enum SidebarRow {
+    Header(&'static str),
+    Item(usize, SidebarItem),
+}
+
+/// Inner rectangles of the interactive panes, recorded on every draw so mouse
+/// clicks can be mapped to the pane (and row) under the pointer.
+#[derive(Clone, Copy, Default)]
+struct PaneAreas {
+    sidebar: Rect,
+    list: Rect,
+    inspector: Rect,
+    search: Rect,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -307,7 +330,16 @@ struct AppState {
     editing_search: bool,
     selected: usize,
     selected_uid: Option<String>,
-    table_state: TableState,
+    sidebar_sel: usize,
+    source_filter: Option<SourceKind>,
+    inspect_open: bool,
+    list_offset: usize,
+    inspector_scroll: usize,
+    inspector_max_scroll: usize,
+    terminal_width: u16,
+    pane_areas: PaneAreas,
+    click_sidebar_rows: Vec<Option<usize>>,
+    click_list_rows: Vec<Option<usize>>,
     modal: Modal,
     status: Option<Status>,
     tick: usize,
@@ -349,7 +381,16 @@ impl AppState {
             editing_search: false,
             selected: 0,
             selected_uid: None,
-            table_state: TableState::default(),
+            sidebar_sel: 0,
+            source_filter: None,
+            inspect_open: false,
+            list_offset: 0,
+            inspector_scroll: 0,
+            inspector_max_scroll: 0,
+            terminal_width: 120,
+            pane_areas: PaneAreas::default(),
+            click_sidebar_rows: Vec::new(),
+            click_list_rows: Vec::new(),
             modal: if show_guide {
                 Modal::Guide { index: 0 }
             } else {
@@ -412,7 +453,8 @@ impl AppState {
         let _ = save_state(&self.persisted);
     }
 
-    /// Indices into `apps` that pass the active chip and fuzzy search, ranked.
+    /// Indices into `apps` that pass the active chip, source filter and fuzzy
+    /// search, ranked.
     fn filtered_indices(&self) -> Vec<usize> {
         let query = self.search.trim();
         let mut matches: Vec<(Option<i32>, usize)> = self
@@ -420,6 +462,10 @@ impl AppState {
             .iter()
             .enumerate()
             .filter(|(_, app)| self.chip.matches(app, &self.config.pinned_uids))
+            .filter(|(_, app)| match self.source_filter {
+                Some(source) => app.has_source(source),
+                None => true,
+            })
             .filter_map(|(index, app)| {
                 let score = if query.is_empty() {
                     None
@@ -469,7 +515,8 @@ impl AppState {
     fn reset_selection(&mut self) {
         self.selected = 0;
         self.selected_uid = None;
-        self.table_state = TableState::default();
+        self.list_offset = 0;
+        self.inspector_scroll = 0;
     }
 
     fn move_selection(&mut self, delta: isize, filtered: &[usize]) {
@@ -478,6 +525,9 @@ impl AppState {
         }
         let last = filtered.len() as isize - 1;
         let next = (self.selected as isize + delta).clamp(0, last) as usize;
+        if next != self.selected {
+            self.inspector_scroll = 0;
+        }
         self.selected = next;
         self.selected_uid = Some(self.apps[filtered[next]].uid.clone());
     }
@@ -487,12 +537,110 @@ impl AppState {
             return;
         }
         let position = position.min(filtered.len() - 1);
+        if position != self.selected {
+            self.inspector_scroll = 0;
+        }
         self.selected = position;
         self.selected_uid = Some(self.apps[filtered[position]].uid.clone());
     }
 
+    fn scroll_inspector(&mut self, delta: isize) {
+        let max = self.inspector_max_scroll as isize;
+        let next = (self.inspector_scroll as isize + delta).clamp(0, max);
+        self.inspector_scroll = next as usize;
+    }
+
     fn selected_app(&self, filtered: &[usize]) -> Option<&InstalledApp> {
         filtered.get(self.selected).map(|index| &self.apps[*index])
+    }
+
+    /// True when the terminal is wide enough for the 3-pane layout (sidebar,
+    /// list and inspector side by side). Narrower terminals collapse the
+    /// inspector into a toggleable modal.
+    fn is_wide(&self) -> bool {
+        self.terminal_width >= 100
+    }
+
+    /// Sidebar entries: the category chips first, then every source present in
+    /// the inventory, sorted by label.
+    fn sidebar_items(&self) -> Vec<SidebarItem> {
+        let mut items: Vec<SidebarItem> = CHIPS
+            .iter()
+            .map(|chip| SidebarItem::Category(*chip))
+            .collect();
+        let mut sources: Vec<SourceKind> = Vec::new();
+        for app in &self.apps {
+            for source in &app.sources {
+                if !sources.contains(source) {
+                    sources.push(*source);
+                }
+            }
+        }
+        sources.sort_by(|a, b| a.label().cmp(b.label()));
+        items.extend(sources.into_iter().map(SidebarItem::Source));
+        items
+    }
+
+    fn sidebar_item_count(&self, item: SidebarItem) -> usize {
+        match item {
+            SidebarItem::Category(chip) => self
+                .apps
+                .iter()
+                .filter(|app| chip.matches(app, &self.config.pinned_uids))
+                .count(),
+            SidebarItem::Source(source) => self
+                .apps
+                .iter()
+                .filter(|app| !app.is_other && app.has_source(source))
+                .count(),
+        }
+    }
+
+    /// Activate a sidebar entry: categories select a chip (clearing any source
+    /// filter), sources toggle the source filter.
+    fn apply_sidebar_item(&mut self, index: usize) {
+        let items = self.sidebar_items();
+        let Some(item) = items.get(index).copied() else {
+            return;
+        };
+        match item {
+            SidebarItem::Category(chip) => {
+                if self.chip != chip || self.source_filter.is_some() {
+                    self.chip = chip;
+                    self.source_filter = None;
+                    self.reset_selection();
+                }
+            }
+            SidebarItem::Source(source) => {
+                // A source entry filters the whole inventory on its own (like a
+                // category), so picking one resets the category to "All".
+                if self.source_filter == Some(source) {
+                    self.source_filter = None;
+                    self.chip = Chip::All;
+                } else {
+                    self.chip = Chip::All;
+                    self.source_filter = Some(source);
+                }
+                self.reset_selection();
+            }
+        }
+    }
+
+    /// Move the sidebar highlight through every filter entry — the categories
+    /// first, then the sources present in the inventory — wrapping at the ends
+    /// and applying the highlighted entry immediately. This keeps the previous
+    /// `Tab` / `←→` filter-cycling navigation while making sources reachable
+    /// with the same keys.
+    fn cycle_sidebar(&mut self, delta: isize) {
+        let items = self.sidebar_items();
+        if items.is_empty() {
+            return;
+        }
+        let len = items.len() as isize;
+        let current = (self.sidebar_sel.min(items.len() - 1)) as isize;
+        let next = (current + delta).rem_euclid(len) as usize;
+        self.sidebar_sel = next;
+        self.apply_sidebar_item(next);
     }
 }
 
@@ -710,7 +858,9 @@ fn main() -> io::Result<()> {
 
         let exit = {
             let mut terminal = ratatui::init();
+            let _ = execute!(io::stdout(), EnableMouseCapture);
             let result = run_ui(&mut terminal, &mut state);
+            let _ = execute!(io::stdout(), DisableMouseCapture);
             ratatui::restore();
             result?
         };
@@ -894,6 +1044,7 @@ fn run_ui(terminal: &mut DefaultTerminal, state: &mut AppState) -> io::Result<Ac
                         return Ok(action);
                     }
                 }
+                Event::Mouse(mouse) => handle_mouse(state, mouse),
                 Event::Resize(_, _) => {}
                 _ => {}
             }
@@ -909,6 +1060,54 @@ fn run_ui(terminal: &mut DefaultTerminal, state: &mut AppState) -> io::Result<Ac
 
 fn is_ctrl(key: &KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
+/// Mouse support: click sidebar entries or app rows to select them, click the
+/// search bar to filter, and scroll the sidebar / list / Inspector / Details
+/// modal with the wheel under the pointer.
+fn handle_mouse(state: &mut AppState, mouse: MouseEvent) {
+    if !matches!(state.modal, Modal::None) {
+        return;
+    }
+    let position = Position::new(mouse.column, mouse.row);
+    match mouse.kind {
+        MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+            let delta: isize = if matches!(mouse.kind, MouseEventKind::ScrollDown) {
+                1
+            } else {
+                -1
+            };
+            if state.inspect_open {
+                state.scroll_inspector(delta * 3);
+            } else if state.pane_areas.inspector.contains(position) {
+                state.scroll_inspector(delta * 3);
+            } else if state.pane_areas.sidebar.contains(position) {
+                state.cycle_sidebar(delta);
+            } else {
+                let filtered = state.filtered_indices();
+                state.move_selection(delta, &filtered);
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) if !state.inspect_open => {
+            if state.pane_areas.search.contains(position) {
+                state.editing_search = true;
+                state.status = None;
+            } else if state.pane_areas.sidebar.contains(position) {
+                let rel_row = mouse.row.saturating_sub(state.pane_areas.sidebar.y) as usize;
+                if let Some(Some(index)) = state.click_sidebar_rows.get(rel_row).copied() {
+                    state.sidebar_sel = index;
+                    state.apply_sidebar_item(index);
+                }
+            } else if state.pane_areas.list.contains(position) {
+                let rel_row = mouse.row.saturating_sub(state.pane_areas.list.y) as usize;
+                if let Some(Some(selected)) = state.click_list_rows.get(rel_row).copied() {
+                    let filtered = state.filtered_indices();
+                    state.set_selection(selected, &filtered);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
@@ -1085,6 +1284,8 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
 
 fn jump_to_chip(state: &mut AppState, chip: Chip) {
     state.chip = chip;
+    state.source_filter = None;
+    state.sidebar_sel = chip_index(chip);
     state.reset_selection();
 }
 
@@ -1357,10 +1558,37 @@ fn save_current_snapshot(state: &mut AppState) {
 }
 
 fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
+    // The narrow-terminal inspector overlay is modal-like.
+    if state.inspect_open {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('i') => {
+                state.inspect_open = false;
+            }
+            KeyCode::Down | KeyCode::Char('j') => state.scroll_inspector(1),
+            KeyCode::Up | KeyCode::Char('k') => state.scroll_inspector(-1),
+            KeyCode::PageDown => state.scroll_inspector(10),
+            KeyCode::PageUp => state.scroll_inspector(-10),
+            KeyCode::Home | KeyCode::Char('g') => state.inspector_scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => {
+                state.inspector_scroll = state.inspector_max_scroll;
+            }
+            _ => {}
+        }
+        return None;
+    }
+
     if state.editing_search {
         match key.code {
             KeyCode::Esc | KeyCode::Enter => {
                 state.editing_search = false;
+            }
+            KeyCode::Tab => {
+                state.editing_search = false;
+                state.cycle_sidebar(1);
+            }
+            KeyCode::BackTab => {
+                state.editing_search = false;
+                state.cycle_sidebar(-1);
             }
             KeyCode::Char('u') if is_ctrl(&key) => {
                 state.search.clear();
@@ -1405,7 +1633,13 @@ fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                 state.status = Some(Status::info("Banner dismissed"));
             }
         }
-        KeyCode::Char('x') | KeyCode::Delete => {
+        KeyCode::Enter => {
+            state.inspect_open = true;
+            state.inspector_scroll = 0;
+        }
+        KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => state.cycle_sidebar(1),
+        KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => state.cycle_sidebar(-1),
+        KeyCode::Char('x') | KeyCode::Char('d') | KeyCode::Delete => {
             let filtered = state.filtered_indices();
             if let Some(app) = state.selected_app(&filtered).cloned() {
                 if app.uninstall_cmd.is_empty() {
@@ -1459,7 +1693,7 @@ fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('s') => {
             state.sort = state.sort.next();
             sort_apps(&mut state.apps, state.sort);
-            state.table_state = TableState::default();
+            state.list_offset = 0;
             state.status = Some(Status::info(format!("Sorted by {}", state.sort.label())));
         }
         KeyCode::Char('R') => {
@@ -1482,21 +1716,12 @@ fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('e') => jump_to_chip(state, Chip::Updates),
         KeyCode::Char('P') => jump_to_chip(state, Chip::Pinned),
         KeyCode::Char('b') => jump_to_chip(state, Chip::Broken),
-        KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => {
-            let next = (chip_index(state.chip) + 1) % CHIPS.len();
-            state.chip = CHIPS[next];
-            state.reset_selection();
-        }
-        KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => {
-            let current = chip_index(state.chip);
-            let previous = (current + CHIPS.len() - 1) % CHIPS.len();
-            state.chip = CHIPS[previous];
-            state.reset_selection();
-        }
         KeyCode::Char(c @ '1'..='9') => {
             let index = (c as u8 - b'1') as usize;
             if let Some(chip) = CHIPS.get(index) {
                 state.chip = *chip;
+                state.source_filter = None;
+                state.sidebar_sel = index;
                 state.reset_selection();
             }
         }
@@ -1537,45 +1762,61 @@ fn chip_index(chip: Chip) -> usize {
 
 const HELP_TEXT: &str = "\
 Navigation
-  ↑/k, ↓/j        Move selection
-  PgUp / PgDn     Move by 10 applications
-  Home/g, End/G   First / last application
-  Tab, →/l        Next filter chip
-  Shift-Tab, ←/h  Previous filter chip
-  1–9             Jump to a filter chip directly
-  e, P, b         Jump to Updates, Pinned, Broken
-  s               Cycle sort: Name → Size → Date → Source
+  ↑/k, ↓/j         Move selection in the application list
+  PgUp / PgDn      Move by 10 applications
+  Home/g, End/G    First / last application
+  Tab / →/l        Next filter (categories, then sources)
+  Shift+Tab / ←/h  Previous filter
+  1–9              Jump to a category directly
+  e, P, b          Jump to Updates, Pinned, Broken
+  Enter            Open the scrollable Details modal
+  s                Cycle sort: Name → Size → Date → Source
 
 Search & filters
-  /               Edit the fuzzy search (live)
-  Enter, Esc      Leave search editing
-  Ctrl+U          Clear the search while editing
-  Esc             Clear the active search or dismiss the banner
+  /                Focus the search bar (live fuzzy filter)
+  Enter, Esc       Apply and leave search
+  Ctrl+U           Clear the search while editing
+  Esc              Clear the search or dismiss the banner
+
+Sidebar
+  Categories       All, GUI, CLI, Hybrid, Flatpak, Native, Dev tools,
+                   Distrobox, Other / System, Updates, Pinned, Broken
+  Sources          Every provider present in the inventory (Flatpak, DNF,
+                   AppImage, Distrobox, …) with item counts
+  Tab/←→ cycle through categories and sources and apply them immediately.
+  When the sidebar overflows, a “▼ more · Tab” hint marks entries below.
+  Mouse: click a sidebar entry or an app row to select it; the wheel scrolls
+  the sidebar, the app list, or the Inspector under the pointer.
+
+Details modal
+  ↑/k, ↓/j         Scroll the details
+  PgUp / PgDn      Scroll by 10 lines
+  Home/g, End/G    Jump to top / bottom
+  Enter, Esc, q    Close
 
 Updates & lifecycle
-  u               Update selected application
-  U               Update All (skips pinned apps, grouped by provider)
-  R               Re-check updates in the background
-  p               Pin / unpin selected application
-  c               Copy update or uninstall command to clipboard
-  L               Launch selected GUI application
-  o               Open the selected app's data/config folder
-  D               Diff latest snapshot against current inventory
-  S               Save a snapshot of the current inventory
-  W               What's New release notes
-  ?               Quick Guide / tutorial overlay (F1: shortcut help)
+  u                Update selected application
+  U                Update All (skips pinned apps, grouped by provider)
+  R                Re-check updates in the background
+  p                Pin / unpin selected application
+  c                Copy update or uninstall command to clipboard
+  L                Launch selected GUI application
+  o                Open the selected app's data/config folder
+  D                Diff latest snapshot against current inventory
+  S                Save a snapshot of the current inventory
+  W                What's New release notes
+  ?                Quick Guide / tutorial overlay (F1: this help)
 
-Uninstall
-  x, Delete       Build a dry-run uninstall preview
-  r, F5           Rescan all providers
-  ?               Show the Quick Guide
-  q, Ctrl+C       Quit
+Uninstall & refresh
+  d, x, Delete     Build a dry-run uninstall preview
+  r, F5            Rescan all providers
+  q, Ctrl+C        Quit
 
 Uninstall preview
-  Enter           Confirm and run the uninstall command
-  Esc             Cancel (nothing is changed)
-  Tab             Toggle “Also remove user data/config” (off by default;
-                  enabled paths are moved to Trash after a successful removal)
+  Enter            Confirm and run the uninstall command
+  Esc              Cancel (nothing is changed)
+  Tab              Toggle “Also remove user data/config” (off by default;
+                   enabled paths are moved to Trash after a successful removal)
   Protected system packages require typing the package id
   exactly before Enter is accepted.
 
@@ -1588,42 +1829,66 @@ uninstall/update command is escalated via pkexec.";
 
 fn draw(frame: &mut Frame, state: &mut AppState) {
     let area = frame.area();
+    state.terminal_width = area.width;
     let filtered = state.filtered_indices();
     state.sync_selection(&filtered);
+    // Keep the sidebar highlight in range as the inventory/sources change.
+    let sidebar_len = state.sidebar_items().len();
+    if sidebar_len > 0 {
+        state.sidebar_sel = state.sidebar_sel.min(sidebar_len - 1);
+    }
     let banner = state.banner_text();
+    let wide = state.is_wide();
 
-    let [header_area, search_area, tabs_area, banner_area, body_area, status_area, hints_area] =
+    let status_height = if state.status.is_some() { 1 } else { 0 };
+    let [top_area, search_area, banner_area, body_area, status_area, footer_area] =
         Layout::vertical([
             Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
+            Constraint::Length(3),
             Constraint::Length(if banner.is_some() { 1 } else { 0 }),
             Constraint::Min(5),
-            Constraint::Length(1),
+            Constraint::Length(status_height),
             Constraint::Length(1),
         ])
         .areas(area);
 
-    draw_header(frame, header_area, state);
-    draw_search(frame, search_area, state);
-    draw_chips(frame, tabs_area, state);
+    draw_top_bar(frame, top_area, state);
+    draw_search_bar(frame, search_area, state);
     if let Some(text) = &banner {
         draw_banner(frame, banner_area, text);
     }
 
-    let show_detail = body_area.width >= 84;
-    if show_detail {
-        let [list_area, detail_area] =
-            Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)])
-                .areas(body_area);
-        draw_table(frame, list_area, state, &filtered);
-        draw_detail(frame, detail_area, state, &filtered);
+    // The list is the primary pane (accent border); the sidebar highlights its
+    // active filter and the inspector is secondary. No focus mode to get lost
+    // in: arrows always move the list, Tab/←→ always cycle filters.
+    state.pane_areas.inspector = Rect::default();
+    if wide {
+        let [sidebar_area, list_area, inspector_area] = Layout::horizontal([
+            Constraint::Length(24),
+            Constraint::Percentage(56),
+            Constraint::Percentage(44),
+        ])
+        .areas(body_area);
+        draw_sidebar(frame, sidebar_area, state);
+        draw_list(frame, list_area, state, &filtered, true);
+        draw_inspector(frame, inspector_area, state, &filtered, false);
     } else {
-        draw_table(frame, body_area, state, &filtered);
+        let sidebar_width = if body_area.width >= 76 { 24 } else { 20 };
+        let [sidebar_area, list_area] =
+            Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Min(20)])
+                .areas(body_area);
+        draw_sidebar(frame, sidebar_area, state);
+        draw_list(frame, list_area, state, &filtered, true);
     }
 
-    draw_status(frame, status_area, state, filtered.len());
-    draw_hints(frame, hints_area, state);
+    if let Some(status) = &state.status {
+        draw_status(frame, status_area, status);
+    }
+    draw_footer(frame, footer_area, state);
+
+    if state.inspect_open {
+        draw_inspector_modal(frame, body_area, state, &filtered);
+    }
 
     match &state.modal {
         Modal::None => {}
@@ -1650,322 +1915,832 @@ fn draw(frame: &mut Frame, state: &mut AppState) {
     }
 }
 
-fn draw_banner(frame: &mut Frame, area: Rect, text: &str) {
-    let line = Line::from(vec![
-        Span::styled(
-            " ▸ ",
-            Style::default()
-                .fg(Color::Black)
-                .bg(YELLOW)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(" {text}"),
-            Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            "   Esc dismiss · W What's New",
-            Style::default().fg(DIM),
-        ),
-    ]);
-    frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(Color::Rgb(48, 42, 24))),
-        area,
-    );
-}
-
-fn draw_header(frame: &mut Frame, area: Rect, state: &AppState) {
-    let updates = state.apps.iter().filter(|app| app.has_update()).count();
-    let stats = match (&state.meta, state.loading) {
-        (Some(meta), true) => format!(
-            "{} {} apps · refreshing… ",
-            spinner(state.tick),
-            meta.total
-        ),
-        (Some(meta), false) => format!(
-            "{} apps · {} update(s){} · {} providers · sort: {} · {:.2} s ",
-            meta.total,
-            updates,
-            if state.updates_checking { " (checking…)" } else { "" },
-            meta.providers_available,
-            state.sort.as_str(),
-            meta.duration_ms as f64 / 1000.0
-        ),
-        (None, _) => format!("{} scanning… ", spinner(state.tick)),
+/// Rounded panel with a title and focus-aware accent border. The focused pane
+/// gets a bright accent border and bold title; unfocused panes stay muted.
+fn rounded_block<'a>(title: impl Into<String>, focused: bool) -> Block<'a> {
+    let border = if focused { ACCENT } else { DIM };
+    let title_style = if focused {
+        Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(DIM).add_modifier(Modifier::BOLD)
     };
-    let stats_width = stats.chars().count() as u16;
-    let [left, right] =
-        Layout::horizontal([Constraint::Min(10), Constraint::Length(stats_width)]).areas(area);
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                "  Almari",
-                Style::default()
-                    .fg(ACCENT)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  ·  Application Inventory", Style::default().fg(TEXT)),
-            Span::styled("  user + system", Style::default().fg(DIM)),
-        ])),
-        left,
-    );
-    frame.render_widget(
-        Paragraph::new(stats)
-            .style(Style::default().fg(DIM))
-            .alignment(Alignment::Right),
-        right,
-    );
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(border))
+        .title(Line::from(Span::styled(
+            format!(" {} ", title.into()),
+            title_style,
+        )))
+        .padding(Padding::new(1, 1, 0, 0))
 }
 
-fn draw_search(frame: &mut Frame, area: Rect, state: &AppState) {
-    let base = Style::default().bg(BG_SEARCH);
+fn draw_top_bar(frame: &mut Frame, area: Rect, state: &AppState) {
+    let filtered = state.filtered_indices();
+    let total = state.meta.as_ref().map(|meta| meta.total).unwrap_or(state.apps.len());
+    let updates = state.apps.iter().filter(|app| app.has_update()).count();
+
+    let filter_summary = match state.source_filter {
+        Some(source) => source.label().to_string(),
+        None => state.chip.label().to_string(),
+    };
+
+    let mut left: Vec<Span> = vec![
+        Span::styled(
+            " Almari ",
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("v{} ", current_version()),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" · ", Style::default().fg(DIM)),
+        Span::styled(
+            filter_summary,
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+    ];
+    let left_width: usize = left.iter().map(|span| span.content.chars().count()).sum();
+    let width = area.width as usize;
+
+    // Right side, from most to least important; optional scan detail is
+    // dropped first on narrow terminals so the updates pill always fits.
+    let build_right = |with_details: bool| -> Vec<Span<'static>> {
+        let mut right: Vec<Span> = Vec::new();
+        if state.loading || state.meta.is_none() {
+            right.push(Span::styled(
+                format!("{} ", spinner(state.tick)),
+                Style::default().fg(ACCENT),
+            ));
+        }
+        right.push(Span::styled(
+            format!("{}/{} apps ", filtered.len(), total),
+            Style::default().fg(DIM),
+        ));
+        if with_details {
+            if let Some(meta) = &state.meta {
+                right.push(Span::styled(
+                    format!(
+                        "· {} providers · {:.1}s ",
+                        meta.providers_available,
+                        meta.duration_ms as f64 / 1000.0
+                    ),
+                    Style::default().fg(DIM),
+                ));
+            }
+        }
+        right.push(Span::styled("· ", Style::default().fg(DIM)));
+        if updates > 0 {
+            right.push(Span::styled(
+                format!(
+                    " ● {updates} {} ",
+                    if updates == 1 { "update" } else { "updates" }
+                ),
+                Style::default().fg(ORANGE).add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            right.push(Span::styled(" ✓ up to date ", Style::default().fg(GREEN)));
+        }
+        if state.updates_checking {
+            right.push(Span::styled(
+                format!(" {} checking ", spinner(state.tick)),
+                Style::default().fg(ACCENT),
+            ));
+        }
+        right
+    };
+
+    let right_width = |spans: &[Span]| -> usize {
+        spans.iter().map(|span| span.content.chars().count()).sum()
+    };
+
+    let full = build_right(true);
+    let compact = build_right(false);
+    let mut right = if left_width + right_width(&full) < width {
+        full
+    } else if left_width + right_width(&compact) < width {
+        compact
+    } else {
+        Vec::new()
+    };
+    if !right.is_empty() {
+        let used = left_width + right_width(&right);
+        let pad = width.saturating_sub(used);
+        left.push(Span::raw(" ".repeat(pad)));
+        left.append(&mut right);
+    }
+    frame.render_widget(Paragraph::new(Line::from(left)), area);
+}
+
+fn draw_search_bar(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    let focused = state.editing_search;
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(if focused { ACCENT } else { DIM }))
+        .padding(Padding::new(1, 1, 0, 0));
+    let inner = block.inner(area);
+    state.pane_areas.search = inner;
+    frame.render_widget(block, area);
+
     let query = state.search.as_str();
     let mut spans: Vec<Span> = vec![
         Span::styled(
             " / ",
-            base.fg(if state.editing_search { ACCENT } else { DIM })
+            Style::default()
+                .fg(KEY_FG)
+                .bg(KEY_BG)
                 .add_modifier(Modifier::BOLD),
         ),
+        Span::raw(" "),
     ];
-    if query.is_empty() && !state.editing_search {
+    if query.is_empty() && !focused {
         spans.push(Span::styled(
-            "Search applications by name, id, source, description…",
-            base.fg(DIM),
+            "Search applications by name, source, description…   press / to filter",
+            Style::default().fg(DIM),
+        ));
+    } else if query.is_empty() {
+        spans.push(Span::styled(
+            "Type to filter applications…",
+            Style::default().fg(DIM),
         ));
     } else {
-        spans.push(Span::styled(query.to_string(), base.fg(TEXT)));
-        if state.editing_search {
-            spans.push(Span::styled("▏", base.fg(ACCENT)));
-        }
+        spans.push(Span::styled(
+            query.to_string(),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
     }
-    if !state.editing_search && !query.is_empty() {
-        spans.push(Span::styled("   Esc clear · / edit", base.fg(DIM)));
+    if focused {
+        spans.push(Span::styled(
+            "▏",
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            "   Enter apply · Esc done · Ctrl+U clear",
+            Style::default().fg(DIM),
+        ));
+    } else if !query.is_empty() {
+        spans.push(Span::styled(
+            "   Esc clear · / edit",
+            Style::default().fg(DIM),
+        ));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(base), area);
-    if state.editing_search {
-        let x = area.x + 3 + query.chars().count() as u16;
-        if x < area.x + area.width {
-            frame.set_cursor_position((x, area.y));
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+    if focused {
+        let x = inner.x + 4 + query.chars().count() as u16;
+        if x < inner.x + inner.width {
+            frame.set_cursor_position((x, inner.y));
         }
     }
 }
 
-fn draw_chips(frame: &mut Frame, area: Rect, state: &AppState) {
-    let titles: Vec<Line> = CHIPS
+fn draw_banner(frame: &mut Frame, area: Rect, text: &str) {
+    let line = Line::from(vec![
+        Span::styled(
+            " ▸ ",
+            Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(" {text}"),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("   Esc dismiss · W What's New", Style::default().fg(DIM)),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn draw_sidebar(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    let items = state.sidebar_items();
+    let block = rounded_block("Filters", false);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    state.pane_areas.sidebar = inner;
+    if inner.height == 0 || inner.width == 0 {
+        state.click_sidebar_rows.clear();
+        return;
+    }
+
+    let mut rows: Vec<SidebarRow> = Vec::new();
+    rows.push(SidebarRow::Header("CATEGORIES"));
+    let category_count = CHIPS.len();
+    for (index, item) in items.iter().enumerate().take(category_count) {
+        rows.push(SidebarRow::Item(index, *item));
+    }
+    if items.len() > category_count {
+        rows.push(SidebarRow::Header("SOURCES"));
+        for (index, item) in items.iter().enumerate().skip(category_count) {
+            rows.push(SidebarRow::Item(index, *item));
+        }
+    }
+
+    let total_rows = rows.len();
+    let height = inner.height as usize;
+    let overflow = total_rows > height;
+    // Reserve the last row for a scroll hint whenever the sidebar overflows so
+    // it is obvious that more categories/sources exist below.
+    let visible_height = if overflow {
+        height.saturating_sub(1).max(1)
+    } else {
+        height
+    };
+    let selected_row = rows
         .iter()
-        .map(|chip| {
-            let count = state
-                .apps
-                .iter()
-                .filter(|app| chip.matches(app, &state.config.pinned_uids))
-                .count();
-            Line::from(format!(" {} {} ", chip.label(), count))
-        })
-        .collect();
-    let selected = chip_index(state.chip);
-    let tabs = Tabs::new(titles)
-        .select(selected)
-        .style(Style::default().fg(DIM))
-        .highlight_style(
-            Style::default()
-                .fg(Color::Black)
-                .bg(ACCENT)
-                .add_modifier(Modifier::BOLD),
-        )
-        .divider(Span::styled(" ", Style::default().fg(DIM)))
-        .padding(" ", " ");
-    frame.render_widget(tabs, area);
+        .position(|row| matches!(row, SidebarRow::Item(index, _) if *index == state.sidebar_sel))
+        .unwrap_or(0);
+    let offset = if selected_row >= visible_height {
+        selected_row + 1 - visible_height
+    } else {
+        0
+    };
+
+    let width = inner.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    let mut click_rows: Vec<Option<usize>> = Vec::with_capacity(visible_height);
+    for row in rows.iter().skip(offset).take(visible_height) {
+        match row {
+            SidebarRow::Header(title) => {
+                lines.push(Line::from(Span::styled(
+                    format!(" {title}"),
+                    Style::default().fg(DIM).add_modifier(Modifier::BOLD),
+                )));
+                click_rows.push(None);
+            }
+            SidebarRow::Item(index, item) => {
+                let selected = *index == state.sidebar_sel;
+                let active = match item {
+                    SidebarItem::Category(chip) => {
+                        state.chip == *chip && state.source_filter.is_none()
+                    }
+                    SidebarItem::Source(source) => state.source_filter == Some(*source),
+                };
+                let (dot, label, source_accent) = match item {
+                    SidebarItem::Category(chip) => {
+                        let dot = match chip {
+                            Chip::Updates => ORANGE,
+                            Chip::Pinned => YELLOW,
+                            Chip::Broken => RED,
+                            Chip::Flatpak => source_color(SourceKind::Flatpak),
+                            Chip::Distrobox => source_color(SourceKind::Distrobox),
+                            _ => DIM,
+                        };
+                        (dot, chip.label().to_string(), None)
+                    }
+                    SidebarItem::Source(source) => {
+                        let color = source_color(*source);
+                        (color, source.label().to_string(), Some(color))
+                    }
+                };
+                let count_text = state.sidebar_item_count(*item).to_string();
+                let base = if selected {
+                    Style::default()
+                        .fg(SELECT_FG)
+                        .bg(SELECT_BG)
+                        .add_modifier(Modifier::BOLD)
+                } else if active {
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                let label_style = if selected {
+                    base
+                } else if let Some(color) = source_accent {
+                    Style::default().fg(color).add_modifier(Modifier::BOLD)
+                } else if active {
+                    base
+                } else {
+                    Style::default()
+                };
+                let dot_style = if selected {
+                    base
+                } else {
+                    Style::default().fg(dot)
+                };
+                let count_style = if selected || active {
+                    base
+                } else {
+                    Style::default().fg(DIM)
+                };
+                let label_width = 2 + label.chars().count();
+                let count_width = count_text.chars().count();
+                let pad = width.saturating_sub(label_width + count_width + 1).max(1);
+                lines.push(Line::from(vec![
+                    Span::styled(" ● ", dot_style),
+                    Span::styled(label, label_style),
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(count_text, count_style),
+                    Span::raw(" "),
+                ]));
+                click_rows.push(Some(*index));
+            }
+        }
+    }
+    if overflow {
+        let above = offset > 0;
+        let below = offset + visible_height < total_rows;
+        let hint = match (above, below) {
+            (true, true) => "▲▼ more · Tab",
+            (false, true) => "▼ more · Tab",
+            (true, false) => "▲ more · Tab",
+            _ => "",
+        };
+        let hint = truncate_chars(hint, width.saturating_sub(1));
+        lines.push(Line::from(Span::styled(
+            format!(" {hint}"),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        )));
+    }
+    state.click_sidebar_rows = click_rows;
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn source_badge(source: SourceKind) -> Span<'static> {
-    Span::styled(
-        format!(" {} ", source.label()),
-        Style::default()
-            .fg(source_color(source))
-            .add_modifier(Modifier::BOLD),
-    )
+fn truncate_chars(text: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_string();
+    }
+    if max == 1 {
+        return "…".to_string();
+    }
+    let mut out: String = text.chars().take(max - 1).collect();
+    out.push('…');
+    out
 }
 
-fn draw_table(frame: &mut Frame, area: Rect, state: &mut AppState, filtered: &[usize]) {
-    let block = Block::bordered()
-        .title(format!(
-            " Applications · {} shown · sort: {} ",
-            filtered.len(),
-            state.sort.as_str()
-        ))
-        .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-        .border_style(Style::default().fg(Color::Rgb(64, 68, 84)));
+/// Truncate or pad `text` to exactly `width` characters.
+fn fit_cell(text: &str, width: usize, align_right: bool) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let truncated = truncate_chars(text, width);
+    let len = truncated.chars().count();
+    if len >= width {
+        return truncated;
+    }
+    let pad = " ".repeat(width - len);
+    if align_right {
+        format!("{pad}{truncated}")
+    } else {
+        format!("{truncated}{pad}")
+    }
+}
+
+/// Source column text: the primary source plus a `+N` count when merged.
+fn source_cell_text(app: &InstalledApp) -> String {
+    let primary = app.primary_source();
+    if app.sources.len() > 1 {
+        format!("{} +{}", primary.label(), app.sources.len() - 1)
+    } else {
+        primary.label().to_string()
+    }
+}
+
+/// Version column text: the available version with an `↑` indicator when the
+/// app has an update, otherwise the installed version (or `—`).
+fn version_cell_text(app: &InstalledApp) -> String {
+    if let Some(info) = app.update_available() {
+        let available = info.available_version.trim();
+        if available.is_empty() {
+            "↑ update".to_string()
+        } else {
+            format!("↑ {available}")
+        }
+    } else {
+        app.version
+            .as_deref()
+            .map(str::trim)
+            .filter(|version| !version.is_empty())
+            .unwrap_or("—")
+            .to_string()
+    }
+}
+
+fn draw_list(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut AppState,
+    filtered: &[usize],
+    focused: bool,
+) {
+    let block = rounded_block(format!("Applications · {}", filtered.len()), focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    state.pane_areas.list = inner;
+    state.click_list_rows.clear();
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
 
     if state.meta.is_none() {
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
         let lines = vec![
             Line::from(""),
             Line::from(Span::styled(
-                format!("  {}  Discovering installed applications…", spinner(state.tick)),
-                Style::default().fg(ACCENT),
+                format!(" {} Discovering installed applications…", spinner(state.tick)),
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
             )),
             Line::from(""),
             Line::from(Span::styled(
-                "  Querying DNF, APT, Pacman, Zypper, APK, Nix, Flatpak, Snap,",
+                " Querying DNF, APT, Pacman, Zypper, APK, Nix, Flatpak, Snap,",
                 Style::default().fg(DIM),
             )),
             Line::from(Span::styled(
-                "  AppImage, Distrobox, Cargo, pipx, npm, Homebrew and ~/.local/bin.",
+                " AppImage, Distrobox, Cargo, pipx, npm, Homebrew and ~/.local/bin.",
                 Style::default().fg(DIM),
             )),
         ];
-        frame.render_widget(Paragraph::new(lines), inner);
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
         return;
     }
 
     if filtered.is_empty() {
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let message = if state.search.trim().is_empty() {
+        let message = if state.search.trim().is_empty() && state.source_filter.is_none() {
             "No applications in this category."
         } else {
-            "No applications match your search.\nTry fewer characters, or press Esc to clear the search."
+            "No applications match your filters.\nTry fewer characters, or press Esc to clear the search."
         };
         frame.render_widget(
             Paragraph::new(message)
                 .style(Style::default().fg(DIM))
                 .alignment(Alignment::Center)
-                .wrap(Wrap { trim: true })
-                .block(Block::new().style(Style::default()).padding(ratatui::widgets::Padding::uniform(1))),
+                .wrap(Wrap { trim: true }),
             inner,
         );
         return;
     }
 
-    let narrow = area.width < 64;
-    let pinned_uids = &state.config.pinned_uids;
-    let rows: Vec<Row> = filtered
-        .iter()
-        .map(|index| {
-            let app = &state.apps[*index];
-            let pinned = pinned_uids.iter().any(|uid| uid == &app.uid);
-            let mut name_spans: Vec<Span> = Vec::new();
-            if pinned {
-                name_spans.push(Span::styled(
-                    "★ ",
-                    Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
-                ));
-            }
-            if app.is_broken {
-                name_spans.push(Span::styled(
-                    "⚠ ",
-                    Style::default().fg(RED).add_modifier(Modifier::BOLD),
-                ));
-            }
-            if app.has_update() {
-                name_spans.push(Span::styled(
-                    "↑ ",
-                    Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
-                ));
-            }
-            let name_style = if app.is_other {
-                Style::default().fg(DIM)
-            } else if app.is_broken {
-                Style::default().fg(RED)
-            } else {
-                Style::default().fg(TEXT)
-            };
-            name_spans.push(Span::styled(app.name.clone(), name_style));
-            if narrow {
-                if let Some(info) = app.update_info.as_ref() {
-                    name_spans.push(Span::styled(
-                        format!(" ↑ {}", info.available_version),
-                        Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
-                    ));
-                }
-            }
-            let name = Line::from(name_spans);
-            let primary = app.primary_source();
-            let mut source_spans = vec![Span::styled(
-                primary.label().to_string(),
-                Style::default()
-                    .fg(source_color(primary))
-                    .add_modifier(Modifier::BOLD),
-            )];
-            if app.sources.len() > 1 {
-                source_spans.push(Span::styled(
-                    format!(" +{}", app.sources.len() - 1),
-                    Style::default().fg(DIM),
-                ));
-            }
-            let type_style = Style::default().fg(app_type_color(app.app_type));
-            let mut cells = vec![
-                Cell::from(name),
-                Cell::from(Line::from(Span::styled(app.app_type.label(), type_style))),
-                Cell::from(Line::from(source_spans)),
-            ];
-            if !narrow {
-                let version_cell = if let Some(info) = app.update_info.as_ref() {
-                    Span::styled(
-                        format!("↑ {}", info.available_version),
-                        Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    Span::styled(
-                        app.version.clone().unwrap_or_else(|| "—".to_string()),
-                        Style::default().fg(DIM),
-                    )
-                };
-                cells.push(Cell::from(Line::from(version_cell)));
-            }
-            Row::new(cells)
-        })
-        .collect();
+    let per_page = (inner.height as usize).max(1);
+    let width = inner.width as usize;
 
-    let header = if narrow {
-        Row::new(vec!["NAME", "TYPE", "SOURCE"])
-    } else {
-        Row::new(vec!["NAME", "TYPE", "SOURCE", "VERSION"])
+    // Keep the selected application visible.
+    if state.selected < state.list_offset {
+        state.list_offset = state.selected;
+    } else if state.selected >= state.list_offset + per_page {
+        state.list_offset = state.selected + 1 - per_page;
     }
-    .style(
-        Style::default()
-            .fg(Color::Rgb(150, 154, 170))
-            .add_modifier(Modifier::BOLD),
-    );
+    let max_offset = filtered.len().saturating_sub(per_page);
+    if state.list_offset > max_offset {
+        state.list_offset = max_offset;
+    }
 
-    let widths: Vec<Constraint> = if narrow {
-        vec![
-            Constraint::Min(14),
-            Constraint::Length(9),
-            Constraint::Length(12),
-        ]
-    } else {
-        vec![
-            Constraint::Min(18),
-            Constraint::Length(9),
-            Constraint::Length(14),
-            Constraint::Length(12),
-        ]
-    };
+    let start = state.list_offset;
+    let end = filtered.len().min(start + per_page);
 
-    let table = Table::new(rows, widths)
-        .header(header)
-        .block(block)
-        .column_spacing(1)
-        .highlight_symbol("▌ ")
-        .row_highlight_style(
-            Style::default()
-                .bg(BG_SELECTED)
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
+    // Column widths are computed from the visible page so every row aligns.
+    let mut src_w = 4usize;
+    let mut ver_w = 4usize;
+    let mut size_w = 4usize;
+    let mut name_longest = 8usize;
+    for position in start..end {
+        let app = &state.apps[filtered[position]];
+        src_w = src_w.max(source_cell_text(app).chars().count());
+        ver_w = ver_w.max(version_cell_text(app).chars().count());
+        size_w = size_w.max(
+            app.size
+                .as_deref()
+                .map(|size| size.trim().chars().count())
+                .unwrap_or(0),
         );
+        // Reserve room for pinned/broken markers so they never truncate names.
+        let marker_len = usize::from(
+            state
+                .config
+                .pinned_uids
+                .iter()
+                .any(|uid| uid == &app.uid),
+        ) * 2
+            + usize::from(app.is_broken) * 2;
+        name_longest = name_longest.max(app.name.chars().count() + marker_len);
+    }
+    let src_w = src_w.min(16);
+    let ver_w = ver_w.min(14);
+    let size_w = size_w.clamp(4, 9);
+    // Layout: marker(2) + name + 2 + [description + 2] + source + 2 + version
+    // + 2 + size. `fixed` is everything except name/description.
+    let fixed = 8 + src_w + ver_w + size_w;
+    let remaining = width.saturating_sub(fixed);
+    let (name_w, desc_w) = if remaining >= 26 {
+        let name_w = name_longest.min(remaining / 2).max(10);
+        let desc_w = remaining.saturating_sub(name_w + 2);
+        if desc_w >= 10 {
+            (name_w, desc_w)
+        } else {
+            (name_longest.min(remaining).max(1), 0)
+        }
+    } else {
+        (name_longest.min(remaining).max(1), 0)
+    };
+    let use_desc = desc_w >= 10;
 
-    let mut table_state = TableState::default()
-        .with_selected(Some(state.selected))
-        .with_offset(state.table_state.offset());
-    frame.render_stateful_widget(table, area, &mut table_state);
-    state.table_state = table_state;
+    let pinned_uids = state.config.pinned_uids.clone();
+    let mut lines: Vec<Line> = Vec::with_capacity(per_page);
+    let mut click_rows: Vec<Option<usize>> = Vec::with_capacity(per_page);
+    for position in start..end {
+        let app = &state.apps[filtered[position]];
+        let selected = position == state.selected;
+        let pinned = pinned_uids.iter().any(|uid| uid == &app.uid);
+        let primary = app.primary_source();
+        let base = if selected {
+            Style::default()
+                .fg(SELECT_FG)
+                .bg(SELECT_BG)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        let plain = |color: Color| {
+            if selected {
+                base
+            } else {
+                Style::default().fg(color)
+            }
+        };
+        let dim = if selected {
+            base
+        } else {
+            Style::default().fg(DIM)
+        };
+
+        // Column 1: selection marker + name + status indicators.
+        let mut markers: Vec<(char, Color)> = Vec::new();
+        if pinned {
+            markers.push(('●', YELLOW));
+        }
+        if app.is_broken {
+            markers.push(('✕', RED));
+        }
+        let markers_w = markers.len() * 2;
+        let name_text = truncate_chars(&app.name, name_w.saturating_sub(markers_w).max(1));
+        let mut spans: Vec<Span> = vec![
+            Span::styled(if selected { "▸ " } else { "  " }, plain(ACCENT)),
+            Span::styled(
+                name_text.clone(),
+                if selected {
+                    base
+                } else if app.is_broken {
+                    Style::default().fg(RED)
+                } else if app.is_other {
+                    Style::default().fg(DIM)
+                } else {
+                    Style::default().add_modifier(Modifier::BOLD)
+                },
+            ),
+        ];
+        for (marker, color) in &markers {
+            spans.push(Span::styled(format!(" {marker}"), plain(*color)));
+        }
+        let used_name = 2 + name_text.chars().count() + markers_w;
+        if used_name < name_w + 2 {
+            spans.push(Span::raw(" ".repeat(name_w + 2 - used_name)));
+        } else {
+            spans.push(Span::raw("  "));
+        }
+
+        // Column 2 (optional): subtle description.
+        if use_desc {
+            let desc = app
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("");
+            spans.push(Span::styled(fit_cell(desc, desc_w, false), dim));
+            spans.push(Span::raw("  "));
+        }
+
+        // Column 3: colored source label (no filled background).
+        spans.push(Span::styled(
+            fit_cell(&source_cell_text(app), src_w, false),
+            plain(source_color(primary)).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::raw("  "));
+
+        // Column 4: colored version (orange with ↑ when an update is available,
+        // matching the GUI's update badge).
+        let version_style = if app.update_available().is_some() {
+            plain(ORANGE).add_modifier(Modifier::BOLD)
+        } else {
+            plain(TEXT)
+        };
+        spans.push(Span::styled(
+            fit_cell(&version_cell_text(app), ver_w, false),
+            version_style,
+        ));
+        spans.push(Span::raw("  "));
+
+        // Column 5: right-aligned size.
+        let size_text = app.size.clone().unwrap_or_default();
+        spans.push(Span::styled(fit_cell(&size_text, size_w, true), dim));
+
+        lines.push(Line::from(spans));
+        click_rows.push(Some(position));
+    }
+    state.click_list_rows = click_rows;
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
+fn draw_inspector(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut AppState,
+    filtered: &[usize],
+    focused: bool,
+) {
+    let lines: Option<Vec<Line<'static>>> = state.selected_app(filtered).map(|app| {
+        let pinned = state.config.is_pinned(&app.uid);
+        detail_lines(app, pinned)
+    });
+    let visible_height = area.height.saturating_sub(2) as usize;
+    let total = lines.as_ref().map(|lines| lines.len()).unwrap_or(0);
+    let max_scroll = total.saturating_sub(visible_height);
+    state.inspector_max_scroll = max_scroll;
+    state.inspector_scroll = state.inspector_scroll.min(max_scroll);
+    let title = if max_scroll > 0 {
+        let first = state.inspector_scroll + 1;
+        let last = (state.inspector_scroll + visible_height).min(total);
+        format!("Inspector · {first}-{last}/{total}")
+    } else {
+        "Inspector".to_string()
+    };
+    let block = rounded_block(title, focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    state.pane_areas.inspector = inner;
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let Some(lines) = lines else {
+        frame.render_widget(
+            Paragraph::new("Select an application to inspect it.").style(Style::default().fg(DIM)),
+            inner,
+        );
+        return;
+    };
+    let start = state.inspector_scroll.min(lines.len());
+    let visible: Vec<Line> = lines
+        .into_iter()
+        .skip(start)
+        .take(inner.height as usize)
+        .collect();
+    frame.render_widget(Paragraph::new(visible).wrap(Wrap { trim: false }), inner);
+}
+
+fn draw_inspector_modal(frame: &mut Frame, area: Rect, state: &mut AppState, filtered: &[usize]) {
+    let width = (area.width * 4 / 5)
+        .clamp(36, 96)
+        .min(area.width.saturating_sub(2));
+    let height = (area.height * 4 / 5)
+        .max(10)
+        .min(area.height.saturating_sub(2));
+    let rect = centered_rect(area, width, height);
+    frame.render_widget(Clear, rect);
+    let lines: Option<Vec<Line<'static>>> = state.selected_app(filtered).map(|app| {
+        let pinned = state.config.is_pinned(&app.uid);
+        detail_lines(app, pinned)
+    });
+    let visible_height = height.saturating_sub(2) as usize;
+    let total = lines.as_ref().map(|lines| lines.len()).unwrap_or(0);
+    let max_scroll = total.saturating_sub(visible_height);
+    state.inspector_max_scroll = max_scroll;
+    state.inspector_scroll = state.inspector_scroll.min(max_scroll);
+    let title = if max_scroll > 0 {
+        let first = state.inspector_scroll + 1;
+        let last = (state.inspector_scroll + visible_height).min(total);
+        format!("Details · Esc to close · {first}-{last}/{total}")
+    } else {
+        "Details · Esc to close".to_string()
+    };
+    let block = rounded_block(title, true);
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    state.pane_areas.inspector = inner;
+    let Some(lines) = lines else {
+        return;
+    };
+    let start = state.inspector_scroll.min(lines.len());
+    let visible: Vec<Line> = lines
+        .into_iter()
+        .skip(start)
+        .take(inner.height as usize)
+        .collect();
+    frame.render_widget(Paragraph::new(visible).wrap(Wrap { trim: false }), inner);
+}
+
+fn draw_status(frame: &mut Frame, area: Rect, status: &Status) {
+    let line = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("● ", status.style()),
+        Span::styled(status.text.clone(), Style::default()),
+    ]);
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+/// A keycap-styled pair: `[key] label`.
+fn keycap(key: &str, label: &str) -> Vec<Span<'static>> {
+    vec![
+        Span::styled(
+            format!(" {key} "),
+            Style::default()
+                .fg(KEY_FG)
+                .bg(KEY_BG)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!(" {label} "), Style::default()),
+    ]
+}
+
+/// Context-aware hints for the bottom keycap bar.
+fn footer_hints(state: &AppState) -> Vec<(&'static str, &'static str)> {
+    if state.inspect_open {
+        return vec![
+            ("↑↓", "Scroll"),
+            ("PgUp/PgDn", "Scroll"),
+            ("Esc", "Close"),
+        ];
+    }
+    match &state.modal {
+        Modal::Preview { plan, .. } => {
+            if plan.protected {
+                vec![
+                    ("type", "Confirm name"),
+                    ("Enter", "Uninstall"),
+                    ("Tab", "Remove data"),
+                    ("Esc", "Cancel"),
+                ]
+            } else {
+                vec![
+                    ("Enter", "Confirm"),
+                    ("Tab", "Toggle data cleanup"),
+                    ("Esc", "Cancel"),
+                ]
+            }
+        }
+        Modal::UpdateConfirm { .. } | Modal::UpdateAll { .. } => {
+            vec![("Enter", "Confirm"), ("Esc", "Cancel")]
+        }
+        Modal::Guide { .. } => vec![("Enter", "Next"), ("←", "Back"), ("Esc", "Skip")],
+        Modal::Message { .. } => vec![("Esc", "Close")],
+        Modal::Planning { .. } => vec![("Esc", "Cancel")],
+        Modal::None => {
+            if state.editing_search {
+                vec![
+                    ("Enter", "Apply"),
+                    ("Esc", "Done"),
+                    ("Ctrl+U", "Clear"),
+                    ("↑↓", "Move"),
+                ]
+            } else if !state.is_wide() {
+                vec![
+                    ("↑↓", "Move"),
+                    ("Tab", "Filters"),
+                    ("/", "Search"),
+                    ("Enter", "Details"),
+                    ("d", "Uninstall"),
+                    ("?", "Help"),
+                    ("q", "Quit"),
+                ]
+            } else {
+                vec![
+                    ("↑↓", "Move"),
+                    ("Tab/←→", "Filters"),
+                    ("/", "Search"),
+                    ("Enter", "Details"),
+                    ("u", "Update"),
+                    ("U", "Update All"),
+                    ("d", "Uninstall"),
+                    ("?", "Help"),
+                    ("q", "Quit"),
+                ]
+            }
+        }
+    }
+}
+
+fn draw_footer(frame: &mut Frame, area: Rect, state: &AppState) {
+    let width = area.width as usize;
+    let mut spans: Vec<Span> = vec![Span::raw(" ")];
+    let mut used = 1usize;
+    for (key, label) in footer_hints(state) {
+        let entry_width = key.chars().count() + label.chars().count() + 4;
+        if used + entry_width > width && used > 1 {
+            break;
+        }
+        spans.extend(keycap(key, label));
+        used += entry_width;
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn source_badge(source: SourceKind) -> Span<'static> {
+    Span::styled(
+        source.label().to_string(),
+        Style::default()
+            .fg(source_color(source))
+            .add_modifier(Modifier::BOLD),
+    )
+}
 fn label_span(label: &'static str) -> Span<'static> {
     Span::styled(
-        format!(" {label:<12}"),
+        format!(" {label:<12} "),
         Style::default().fg(DIM).add_modifier(Modifier::BOLD),
     )
 }
@@ -1982,7 +2757,6 @@ fn detail_lines(app: &InstalledApp, pinned: bool) -> Vec<Line<'static>> {
     lines.push(Line::from(Span::styled(
         format!(" {}", app.name),
         Style::default()
-            .fg(Color::White)
             .add_modifier(Modifier::BOLD),
     )));
     lines.push(Line::from(Span::styled(
@@ -2003,12 +2777,7 @@ fn detail_lines(app: &InstalledApp, pinned: bool) -> Vec<Line<'static>> {
 
     lines.push(Line::from(vec![
         label_span("Type"),
-        Span::styled(
-            app.app_type.label().to_string(),
-            Style::default()
-                .fg(app_type_color(app.app_type))
-                .add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(app.app_type.label().to_string(), Style::default().fg(TEXT)),
     ]));
     lines.push(Line::from(vec![
         label_span("Version"),
@@ -2055,7 +2824,7 @@ fn detail_lines(app: &InstalledApp, pinned: bool) -> Vec<Line<'static>> {
                     },
                     info.available_version
                 ),
-                Style::default().fg(GREEN).add_modifier(Modifier::BOLD),
+                Style::default().fg(ORANGE).add_modifier(Modifier::BOLD),
             ),
         ]));
         if !info.update_cmd.is_empty() {
@@ -2070,7 +2839,9 @@ fn detail_lines(app: &InstalledApp, pinned: bool) -> Vec<Line<'static>> {
             label_span("Container"),
             Span::styled(
                 format!("Distrobox · {container}"),
-                Style::default().fg(ORANGE).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(source_color(SourceKind::Distrobox))
+                    .add_modifier(Modifier::BOLD),
             ),
         ]));
     }
@@ -2098,7 +2869,7 @@ fn detail_lines(app: &InstalledApp, pinned: bool) -> Vec<Line<'static>> {
             label_span("Protected"),
             Span::styled(
                 format!("yes — {reason}"),
-                Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+                Style::default().fg(RED).add_modifier(Modifier::BOLD),
             ),
         ]));
     }
@@ -2200,105 +2971,11 @@ fn detail_lines(app: &InstalledApp, pinned: bool) -> Vec<Line<'static>> {
         if app.sources.len() > 1 {
             " Merged from multiple providers — app appears once."
         } else {
-            " u update · x uninstall · p pin · c copy · L launch · o open data"
+            " u update · d uninstall · p pin · c copy · L launch · o open data"
         },
         Style::default().fg(DIM),
     )));
     lines
-}
-
-fn draw_detail(frame: &mut Frame, area: Rect, state: &AppState, filtered: &[usize]) {
-    let block = Block::bordered()
-        .title(" Details ")
-        .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-        .border_style(Style::default().fg(Color::Rgb(64, 68, 84)));
-    let inner = block.inner(area);
-    let Some(app) = state.selected_app(filtered) else {
-        frame.render_widget(block, area);
-        frame.render_widget(
-            Paragraph::new("Select an application to inspect it.")
-                .style(Style::default().fg(DIM))
-                .block(Block::new().padding(ratatui::widgets::Padding::uniform(1))),
-            inner,
-        );
-        return;
-    };
-    let lines = detail_lines(app, state.config.is_pinned(&app.uid));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(block),
-        area,
-    );
-}
-
-fn draw_status(frame: &mut Frame, area: Rect, state: &AppState, visible: usize) {
-    if let Some(status) = &state.status {
-        let line = Line::from(vec![
-            Span::raw(" "),
-            Span::styled("● ", status.style()),
-            Span::styled(status.text.clone(), status.style()),
-        ]);
-        frame.render_widget(Paragraph::new(line), area);
-        return;
-    }
-    let (text, color) = if state.loading {
-        (
-            format!(" {} Refreshing providers in the background…", spinner(state.tick)),
-            ACCENT,
-        )
-    } else if state.meta.is_some() {
-        (
-            format!(
-                " Ready · {} visible · sort: {} · {} update(s) · {} pinned{} · {} hidden under Other / System",
-                visible,
-                state.sort.as_str(),
-                state.apps.iter().filter(|app| app.has_update()).count(),
-                state.apps.iter().filter(|app| state.config.is_pinned(&app.uid)).count(),
-                if state.updates_checking { " · checking updates…" } else { "" },
-                state.apps.iter().filter(|app| app.is_other).count()
-            ),
-            DIM,
-        )
-    } else {
-        (
-            format!(" {} Scanning providers in parallel…", spinner(state.tick)),
-            ACCENT,
-        )
-    };
-    frame.render_widget(
-        Paragraph::new(Span::styled(text, Style::default().fg(color))),
-        area,
-    );
-}
-
-fn draw_hints(frame: &mut Frame, area: Rect, state: &AppState) {
-    let hint = match &state.modal {
-        Modal::Preview { plan, .. } if plan.protected => {
-            " Type the package id above, then Enter to confirm   ·   Tab toggle data purge   ·   Esc cancel"
-        }
-        Modal::Preview { .. } => {
-            " Enter confirm uninstall   ·   Tab toggle data purge   ·   Esc cancel   ·   dry-run preview only"
-        }
-        Modal::Planning { .. } => " Dry-run preview is running…   ·   Esc cancel",
-        Modal::UpdateConfirm { .. } => " Enter confirm & update   ·   Esc cancel   ·   nothing runs until you confirm",
-        Modal::UpdateAll { .. } => " Enter run grouped updates   ·   Esc cancel   ·   pinned apps are skipped",
-        Modal::Guide { .. } => " Enter/→ next card   ·   ← back   ·   Esc skip & close",
-        Modal::Message { .. } => " Esc / Enter close",
-        Modal::None if state.editing_search => {
-            " Type to filter (fuzzy)   ·   Enter apply   ·   Ctrl+U clear   ·   Esc stop editing"
-        }
-        Modal::None => {
-            " ↑↓ move · Tab chips · / search · u update · U update all · x uninstall · p pin · s sort · c copy · L launch · o open data · ? guide · q quit"
-        }
-    };
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            hint,
-            Style::default().fg(Color::Rgb(116, 120, 138)),
-        )),
-        area,
-    );
 }
 
 fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
@@ -2316,11 +2993,11 @@ fn draw_planning(frame: &mut Frame, area: Rect, app: &InstalledApp, tick: usize)
     let rect = centered_rect(area, 68.min(area.width), 7);
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
+        .border_type(BorderType::Rounded)
         .title(" Uninstall preview ")
         .title_alignment(Alignment::Center)
         .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-        .border_style(Style::default().fg(ACCENT))
-        .style(Style::default().bg(BG_MODAL));
+        .border_style(Style::default().fg(ACCENT));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     let lines = vec![
@@ -2367,11 +3044,11 @@ fn draw_message(frame: &mut Frame, area: Rect, title: &str, body: &str) {
     let rect = centered_rect(area, width, height);
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
+        .border_type(BorderType::Rounded)
         .title(format!(" {title} "))
         .title_alignment(Alignment::Center)
         .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-        .border_style(Style::default().fg(ACCENT))
-        .style(Style::default().bg(BG_MODAL));
+        .border_style(Style::default().fg(ACCENT));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     frame.render_widget(
@@ -2388,7 +3065,7 @@ fn preview_lines(app: &InstalledApp, plan: &UninstallPlan) -> Vec<Line<'static>>
     lines.push(Line::from(vec![
         Span::styled(
             format!(" {}  ", app.name),
-            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+            Style::default().add_modifier(Modifier::BOLD),
         ),
         Span::styled(app.id.clone(), Style::default().fg(DIM)),
         Span::raw("  "),
@@ -2626,6 +3303,7 @@ fn draw_preview(
 
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
+        .border_type(BorderType::Rounded)
         .title(if plan.protected {
             " Uninstall preview · protected system component "
         } else {
@@ -2637,8 +3315,7 @@ fn draw_preview(
                 .fg(border_color)
                 .add_modifier(Modifier::BOLD),
         )
-        .border_style(Style::default().fg(border_color))
-        .style(Style::default().bg(BG_MODAL));
+        .border_style(Style::default().fg(border_color));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
@@ -2693,7 +3370,7 @@ fn draw_preview(
             .typed_confirmation
             .as_deref()
             .unwrap_or(app.id.as_str());
-        let mut input_spans = vec![
+        let input_spans = vec![
             Span::raw("   Type "),
             Span::styled(
                 expected.to_string(),
@@ -2701,18 +3378,15 @@ fn draw_preview(
             ),
             Span::raw(" to confirm: "),
             Span::styled(
-                typed.to_string(),
+                format!(" {typed} "),
                 Style::default()
-                    .fg(Color::White)
+                    .fg(KEY_FG)
+                    .bg(KEY_BG)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled("▏", Style::default().fg(ACCENT)),
         ];
-        let _ = &mut input_spans;
-        let mut lines = vec![
-            Line::from(""),
-            Line::from(input_spans).style(Style::default().bg(Color::Rgb(46, 26, 30))),
-        ];
+        let mut lines = vec![Line::from(""), Line::from(input_spans)];
         if let Some(error) = error {
             lines.push(Line::from(Span::styled(
                 format!("   {error}"),
@@ -2754,7 +3428,7 @@ fn update_plan_lines(plan: &UpdatePlan) -> Vec<Line<'static>> {
     lines.push(Line::from(vec![
         Span::styled(
             format!(" {}  ", plan.name),
-            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+            Style::default().add_modifier(Modifier::BOLD),
         ),
         Span::styled(plan.uid.clone(), Style::default().fg(DIM)),
         Span::raw("  "),
@@ -2829,11 +3503,11 @@ fn draw_update_confirm(frame: &mut Frame, area: Rect, plan: &UpdatePlan) {
     let rect = centered_rect(area, width, height);
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
+        .border_type(BorderType::Rounded)
         .title(" Update selected application ")
         .title_alignment(Alignment::Center)
-        .title_style(Style::default().fg(GREEN).add_modifier(Modifier::BOLD))
-        .border_style(Style::default().fg(GREEN))
-        .style(Style::default().bg(BG_MODAL));
+        .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+        .border_style(Style::default().fg(ACCENT));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     let [body_area, footer_area] = Layout::vertical([
@@ -2928,11 +3602,11 @@ fn draw_update_all(frame: &mut Frame, area: Rect, plan: &UpdateAllPlan) {
     let rect = centered_rect(area, width, height);
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
+        .border_type(BorderType::Rounded)
         .title(" Update All — grouped by provider ")
         .title_alignment(Alignment::Center)
-        .title_style(Style::default().fg(GREEN).add_modifier(Modifier::BOLD))
-        .border_style(Style::default().fg(GREEN))
-        .style(Style::default().bg(BG_MODAL));
+        .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+        .border_style(Style::default().fg(ACCENT));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     let [body_area, footer_area] = Layout::vertical([
@@ -2970,11 +3644,11 @@ fn draw_guide(frame: &mut Frame, area: Rect, index: usize) {
     let rect = centered_rect(area, width, height);
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
+        .border_type(BorderType::Rounded)
         .title(format!(" Quick Guide · card {}/{} ", index + 1, total))
         .title_alignment(Alignment::Center)
         .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-        .border_style(Style::default().fg(ACCENT))
-        .style(Style::default().bg(BG_MODAL));
+        .border_style(Style::default().fg(ACCENT));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     let [body_area, footer_area] = Layout::vertical([
@@ -2986,7 +3660,7 @@ fn draw_guide(frame: &mut Frame, area: Rect, index: usize) {
         Line::from(""),
         Line::from(Span::styled(
             format!("  {}", step.title),
-            Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+            Style::default().add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
             format!("  {}", step.summary),
@@ -3199,5 +3873,305 @@ mod tests {
         let missing = InstalledApp::new(SourceKind::Dnf, "almari-no-such-pkg-xyz", "Nope");
         assert_eq!(pick_data_path(&missing), None);
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    fn test_state() -> AppState {
+        let (tx, rx) = mpsc::channel();
+        let mut apps = vec![sample_app()];
+        let mut broken = InstalledApp::new(SourceKind::DesktopOnly, "old.desktop", "Old Launcher")
+            .with_app_type(AppType::Gui)
+            .with_desktop_file("/tmp/old.desktop");
+        broken.is_broken = true;
+        broken.broken_reason = Some("Target executable not found".to_string());
+        apps.push(broken);
+        let appimage = InstalledApp::new(SourceKind::AppImage, "Demo.AppImage", "Demo Portable")
+            .with_app_type(AppType::Gui)
+            .with_version("2.0")
+            .with_size("48.2 MiB")
+            .with_description("Portable single-file app")
+            .with_exec_path("/home/user/AppImages/Demo.AppImage");
+        apps.push(appimage);
+        let mut state = AppState {
+            apps,
+            meta: Some(InventoryMeta {
+                total: 3,
+                duration_ms: 12,
+                providers_available: 2,
+            }),
+            loading: false,
+            scan_id: 1,
+            chip: Chip::All,
+            search: String::new(),
+            editing_search: false,
+            selected: 0,
+            selected_uid: None,
+            sidebar_sel: 0,
+            source_filter: None,
+            inspect_open: false,
+            list_offset: 0,
+            inspector_scroll: 0,
+            inspector_max_scroll: 0,
+            terminal_width: 140,
+            pane_areas: PaneAreas::default(),
+            click_sidebar_rows: Vec::new(),
+            click_list_rows: Vec::new(),
+            modal: Modal::None,
+            status: None,
+            tick: 0,
+            tx,
+            rx,
+            config: AlmariConfig::default(),
+            persisted: AlmariState::default(),
+            sort: SortKey::Name,
+            banner: BannerState {
+                whats_new: false,
+                self_update: None,
+            },
+            updates_checking: false,
+            update_report: None,
+            self_update_checked: false,
+            pending_auto_update: None,
+            skip_auto_check_once: true,
+        };
+        let filtered = state.filtered_indices();
+        state.sync_selection(&filtered);
+        state
+    }
+
+    fn render_to_text(state: &mut AppState, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, state)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let mut out = String::new();
+        for (index, cell) in buffer.content().iter().enumerate() {
+            if index > 0 && index % width as usize == 0 {
+                out.push('\n');
+            }
+            out.push_str(cell.symbol());
+        }
+        out
+    }
+
+    #[test]
+    fn renders_wide_layout_140x40_with_three_panes() {
+        let mut state = test_state();
+        let text = render_to_text(&mut state, 140, 40);
+        assert!(text.contains("Almari v0.2.0"), "top bar missing version");
+        assert!(text.contains("Filters"), "sidebar missing");
+        assert!(text.contains("Applications"), "list missing");
+        assert!(text.contains("Inspector"), "inspector missing");
+        assert!(text.contains("CATEGORIES"));
+        assert!(text.contains("SOURCES"));
+        assert!(text.contains("AppImage"), "AppImage should appear as a source");
+        assert!(text.contains("Tab/←→"), "filter navigation hint expected");
+        assert!(text.contains("Update All"));
+        assert!(text.contains("╭"), "rounded borders expected");
+        assert!(text.contains("╮"), "rounded borders expected");
+        assert!(text.contains("● 1 update"), "updates pill expected");
+        assert!(text.contains("48.2 MiB"), "size should be visible:\n{text}");
+        // The list keeps the coloured version column (updates show ↑ + new version).
+        assert!(text.contains("↑ 1.1.0"), "update version should be listed:\n{text}");
+        assert!(!text.contains("[Flatpak]"), "old filled badges must be gone:\n{text}");
+    }
+
+    #[test]
+    fn renders_narrow_layout_80x24_and_toggles_inspector_modal() {
+        let mut state = test_state();
+        state.terminal_width = 80;
+        let text = render_to_text(&mut state, 80, 24);
+        assert!(text.contains("Almari v0.2.0"));
+        assert!(text.contains("Applications"));
+        assert!(!text.contains("Inspector"), "inspector collapses below 100 cols");
+        assert!(text.contains("Search applications"), "search bar always visible");
+
+        // Enter opens the inspector as a modal on narrow terminals.
+        let action = handle_main_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(action.is_none());
+        assert!(state.inspect_open);
+        let modal = render_to_text(&mut state, 80, 24);
+        assert!(modal.contains("Details · Esc to close"));
+        // Esc closes it again.
+        handle_main_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!state.inspect_open);
+    }
+
+    #[test]
+    fn renders_modals_and_contextual_footer_without_panicking() {
+        let mut state = test_state();
+        state.modal = Modal::Message {
+            title: "Help".to_string(),
+            body: HELP_TEXT.to_string(),
+        };
+        assert!(render_to_text(&mut state, 140, 40).contains("Help"));
+        assert!(render_to_text(&mut state, 80, 24).contains("Help"));
+
+        state.modal = Modal::Guide { index: 0 };
+        assert!(render_to_text(&mut state, 140, 40).contains("Quick Guide"));
+        render_to_text(&mut state, 80, 24);
+
+        let app = sample_app();
+        let plan = build_update_plan(&app, &AlmariConfig::default());
+        state.modal = Modal::UpdateConfirm { plan };
+        let text = render_to_text(&mut state, 140, 40);
+        assert!(text.contains("Update selected application"));
+        assert!(render_to_text(&mut state, 80, 24).contains("Update selected application"));
+
+        let all = build_update_all_plan(&state.apps, &state.config.pinned_uids);
+        state.modal = Modal::UpdateAll { plan: all };
+        render_to_text(&mut state, 140, 40);
+        render_to_text(&mut state, 80, 24);
+
+        state.modal = Modal::None;
+        assert!(footer_hints(&state).iter().any(|(key, _)| *key == "Tab"));
+        state.editing_search = true;
+        assert!(footer_hints(&state)
+            .iter()
+            .any(|(key, label)| *key == "Esc" && *label == "Done"));
+    }
+
+    #[test]
+    fn tab_cycles_filters_sources_and_enter_opens_details_modal() {
+        let mut state = test_state();
+        state.terminal_width = 140;
+        // Tab from the default "All" applies the next category immediately.
+        handle_main_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(state.chip, Chip::Gui);
+        assert_eq!(state.sidebar_sel, 1);
+        // Shift+Tab returns to All.
+        handle_main_key(&mut state, KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE));
+        assert_eq!(state.chip, Chip::All);
+        assert_eq!(state.sidebar_sel, 0);
+
+        // Cycling continues from the categories into the source entries.
+        let items = state.sidebar_items();
+        let appimage_index = items
+            .iter()
+            .position(|item| matches!(item, SidebarItem::Source(SourceKind::AppImage)))
+            .expect("AppImage source should be listed in the sidebar");
+        // Move to the entry just before AppImage (the last category), then Right.
+        state.sidebar_sel = appimage_index - 1;
+        state.apply_sidebar_item(appimage_index - 1);
+        handle_main_key(&mut state, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(state.sidebar_sel, appimage_index);
+        assert_eq!(state.source_filter, Some(SourceKind::AppImage));
+        assert_eq!(state.chip, Chip::All);
+        let filtered = state.filtered_indices();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(state.apps[filtered[0]].name, "Demo Portable");
+        let text = render_to_text(&mut state, 140, 40);
+        assert!(text.contains("Almari v0.2.0  · AppImage") || text.contains("· AppImage"),
+            "top bar should show the source filter:\n{text}");
+
+        // Arrows always move the list, even right after filtering.
+        handle_main_key(&mut state, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(state.selected, 0);
+
+        // Enter opens the scrollable Details modal and Esc closes it.
+        handle_main_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(state.inspect_open);
+        handle_main_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!state.inspect_open);
+    }
+
+    #[test]
+    fn sidebar_overflow_shows_more_hint() {
+        let mut state = test_state();
+        state.terminal_width = 100;
+        // At 20 rows the 12 categories + 2 headers + 3 sources overflow the sidebar.
+        let text = render_to_text(&mut state, 100, 20);
+        assert!(
+            text.contains("▼ more · Tab"),
+            "overflow hint missing:\n{text}"
+        );
+    }
+
+    #[test]
+    fn mouse_clicks_select_rows_and_wheel_scrolls_inspector() {
+        let mut state = test_state();
+        state.terminal_width = 140;
+        render_to_text(&mut state, 140, 20);
+        let areas = state.pane_areas;
+
+        // Click the second visible app row in the list.
+        handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: areas.list.x + 1,
+                row: areas.list.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(state.selected, 1);
+        assert_eq!(state.apps[state.filtered_indices()[1]].name, "Old Launcher");
+
+        // Wheel down over the inspector scrolls its overflowing content.
+        assert!(state.inspector_max_scroll > 0, "inspector should overflow at 20 rows");
+        handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: areas.inspector.x + 1,
+                row: areas.inspector.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(state.inspector_scroll > 0);
+
+        // Clicking a sidebar row selects that filter (row 0 = CATEGORIES header,
+        // row 1 = All, row 2 = GUI).
+        handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: areas.sidebar.x + 1,
+                row: areas.sidebar.y + 2,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(state.chip, Chip::Gui);
+    }
+
+    #[test]
+    fn source_colors_match_gui_assignment_and_palette() {
+        // Same source-to-tone assignment the GUI uses via SourceKind::tone().
+        assert_eq!(
+            source_color(SourceKind::Dnf),
+            source_color(SourceKind::Flatpak)
+        );
+        assert_eq!(
+            source_color(SourceKind::Snap),
+            source_color(SourceKind::AppImage)
+        );
+        assert_eq!(
+            source_color(SourceKind::AppImage),
+            source_color(SourceKind::Cargo)
+        );
+        assert_eq!(
+            source_color(SourceKind::Distrobox),
+            source_color(SourceKind::Nix)
+        );
+        assert_eq!(
+            source_color(SourceKind::Pipx),
+            source_color(SourceKind::Zypper)
+        );
+        assert_eq!(source_color(SourceKind::Npm), source_color(SourceKind::Apt));
+        assert_eq!(
+            source_color(SourceKind::LocalBin),
+            source_color(SourceKind::DesktopOnly)
+        );
+        // GUI dark-theme badge text values (crates/gui/src/style.rs).
+        assert_eq!(source_color(SourceKind::Apt), Color::Rgb(255, 143, 135));
+        assert_eq!(
+            source_color(SourceKind::Homebrew),
+            Color::Rgb(248, 228, 92)
+        );
+        assert_eq!(source_color(SourceKind::Apk), Color::Rgb(139, 224, 238));
+        // Updates use the GUI's orange update-badge color, not a new green.
+        assert_eq!(ORANGE, Color::Rgb(255, 190, 111));
     }
 }

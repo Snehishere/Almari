@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// User settings shared by the CLI, TUI and GUI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,6 +14,9 @@ use std::path::Path;
 pub struct AlmariConfig {
     /// UIDs pinned by the user; skipped by "Update All".
     pub pinned_uids: Vec<String>,
+    /// Extra AppImage directories to scan (Gear Lever / custom folders),
+    /// in addition to the built-in defaults. Leading `~/` is expanded.
+    pub appimage_dirs: Vec<PathBuf>,
     /// Periodically check for application updates in the background.
     pub auto_check_updates: bool,
     pub auto_check_interval_mins: u64,
@@ -34,6 +37,7 @@ impl Default for AlmariConfig {
     fn default() -> Self {
         Self {
             pinned_uids: Vec::new(),
+            appimage_dirs: Vec::new(),
             auto_check_updates: true,
             auto_check_interval_mins: 360,
             auto_update_userspace: false,
@@ -69,12 +73,40 @@ impl AlmariConfig {
     }
 }
 
-/// Parse configuration TOML. Empty input yields defaults.
+/// Expand a leading `~` in a user-configured path to the home directory.
+/// `~/Applications` → `$HOME/Applications`; any other path is returned as-is.
+pub fn expand_home_path(path: &Path) -> PathBuf {
+    if let Some(text) = path.to_str() {
+        if text == "~" {
+            return crate::paths::home_dir();
+        }
+        if let Some(rest) = text.strip_prefix("~/") {
+            return crate::paths::home_dir().join(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Parse configuration TOML. Empty input yields defaults. Configured
+/// AppImage directories have leading `~/` expanded to the home directory.
 pub fn parse_config(text: &str) -> Result<AlmariConfig, String> {
     if text.trim().is_empty() {
         return Ok(AlmariConfig::default());
     }
-    toml::from_str(text).map_err(|err| err.to_string())
+    let mut config: AlmariConfig = toml::from_str(text).map_err(|err| err.to_string())?;
+    let expanded: Vec<PathBuf> = config
+        .appimage_dirs
+        .iter()
+        .map(|dir| expand_home_path(dir))
+        .collect();
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for dir in expanded {
+        if !unique.contains(&dir) {
+            unique.push(dir);
+        }
+    }
+    config.appimage_dirs = unique;
+    Ok(config)
 }
 
 /// Load configuration from an explicit path. A missing file yields defaults;
@@ -188,6 +220,25 @@ mod tests {
         assert!(parsed.auto_check_updates);
         assert_eq!(parsed.auto_check_interval_mins, 360);
         assert!(!parsed.auto_update_system);
+        assert!(parsed.appimage_dirs.is_empty());
+    }
+
+    #[test]
+    fn appimage_dirs_parse_expand_tilde_and_dedupe() {
+        let parsed = parse_config(
+            "appimage_dirs = [\"~/AppImages\", \"/opt/portable-apps\", \"~/AppImages\"]\n",
+        )
+        .unwrap();
+        let home = crate::paths::home_dir();
+        assert_eq!(
+            parsed.appimage_dirs,
+            vec![home.join("AppImages"), PathBuf::from("/opt/portable-apps")]
+        );
+        // Only leading `~/` is expanded; other paths are kept verbatim.
+        let literal = parse_config("appimage_dirs = [\"~relative/thing\"]\n").unwrap();
+        assert_eq!(literal.appimage_dirs, vec![PathBuf::from("~relative/thing")]);
+        // Empty values default to no extra directories.
+        assert!(AlmariConfig::default().appimage_dirs.is_empty());
     }
 
     #[test]

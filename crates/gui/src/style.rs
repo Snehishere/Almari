@@ -86,10 +86,10 @@ const CSS: &str = r#"
 /* ---------- app list ---------- */
 listview.app-list {
   background: transparent;
-  padding: 0 6px 10px 6px;
+  padding: 0 4px 8px 4px;
 }
 listview.app-list > row {
-  border-radius: 12px;
+  border-radius: 10px;
   margin: 1px 0;
   padding: 0;
   transition: background-color 120ms ease-out;
@@ -104,13 +104,13 @@ listview.app-list > row:selected:hover {
   background-color: alpha(@accent_bg_color, 0.22);
 }
 .app-row {
-  padding: 9px 10px;
+  padding: 6px 8px;
 }
 .app-row-name {
   font-weight: 700;
 }
 .app-row-summary {
-  font-size: 0.9em;
+  font-size: 0.86em;
 }
 .app-row-badges {
   margin-top: 2px;
@@ -119,18 +119,18 @@ listview.app-list > row:selected:hover {
 /* ---------- sidebar ---------- */
 listbox.sidebar-nav {
   background: transparent;
-  padding: 0 8px 8px 8px;
+  padding: 0 6px 6px 6px;
 }
 .sidebar-heading {
-  font-size: 0.78em;
+  font-size: 0.74em;
   font-weight: 700;
   letter-spacing: 0.06em;
-  padding: 14px 12px 4px 12px;
+  padding: 9px 10px 3px 10px;
   opacity: 0.6;
 }
 .sidebar-footer {
-  padding: 10px 16px 14px 16px;
-  font-size: 0.82em;
+  padding: 8px 12px 10px 12px;
+  font-size: 0.78em;
   opacity: 0.65;
 }
 .source-dot {
@@ -159,9 +159,9 @@ listbox.sidebar-nav {
 
 /* ---------- badges ---------- */
 .badge {
-  border-radius: 6px;
-  padding: 2px 8px;
-  font-size: 0.76em;
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 0.72em;
   font-weight: 700;
   letter-spacing: 0.02em;
   background-color: alpha(#5e5c64, 0.11);
@@ -204,8 +204,8 @@ listbox.sidebar-nav {
 }
 .app-icon-hero {
   background-color: alpha(@window_fg_color, 0.05);
-  border-radius: 18px;
-  padding: 10px;
+  border-radius: 14px;
+  padding: 7px;
 }
 .detail-button-row {
   margin-top: 2px;
@@ -214,24 +214,24 @@ listbox.sidebar-nav {
 /* ---------- warnings, cards and text accents ---------- */
 .warning-card {
   background-color: alpha(#e5a50a, 0.14);
-  border-radius: 12px;
-  padding: 12px 14px;
+  border-radius: 10px;
+  padding: 8px 10px;
 }
 .dark .warning-card {
   background-color: alpha(#f6d32d, 0.09);
 }
 .error-card {
   background-color: alpha(#e01b24, 0.09);
-  border-radius: 12px;
-  padding: 12px 14px;
+  border-radius: 10px;
+  padding: 8px 10px;
 }
 .dark .error-card {
   background-color: alpha(#f66151, 0.12);
 }
 .info-card {
   background-color: alpha(@window_fg_color, 0.05);
-  border-radius: 12px;
-  padding: 12px 14px;
+  border-radius: 10px;
+  padding: 8px 10px;
 }
 .warning-title { font-weight: 700; color: #7a5200; }
 .dark .warning-title { color: #f8e45c; }
@@ -248,8 +248,8 @@ listbox.sidebar-nav {
 .caption-dim { font-size: 0.86em; opacity: 0.72; }
 .section-heading { font-weight: 700; }
 .command-output {
-  font-size: 0.88em;
-  padding: 8px;
+  font-size: 0.84em;
+  padding: 6px;
 }
 .output-view {
   font-size: 0.88em;
@@ -271,4 +271,50 @@ listbox.sidebar-nav {
 .mono { font-family: monospace; }
 .command-text { font-size: 0.92em; }
 .field-caption { font-size: 0.78em; font-weight: 700; letter-spacing: 0.06em; opacity: 0.55; }
+/* ---------- compact sizing ---------- */
+window button {
+  padding: 4px 10px;
+  min-height: 24px;
+}
+window button.pill {
+  padding: 3px 12px;
+}
+window button.suggested-action,
+window button.destructive-action {
+  padding: 3px 12px;
+}
+window button.image-button,
+window button.circular {
+  padding: 4px;
+  min-width: 26px;
+  min-height: 26px;
+}
+window headerbar button {
+  padding: 4px 8px;
+  min-height: 26px;
+}
+window headerbar menubutton > button {
+  padding: 4px 6px;
+  min-width: 28px;
+}
+window dropdown > button,
+window dropdown > menubutton > button,
+window entry,
+window spinbutton {
+  min-height: 26px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+window preferencesgroup row {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  min-height: 32px;
+}
+window preferencesgroup {
+  margin-bottom: 4px;
+}
+window switch {
+  min-width: 40px;
+  min-height: 22px;
+}
 "#;

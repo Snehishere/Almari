@@ -36,8 +36,8 @@ pub use export::{export_inventory, ExportFormat};
 pub use filter::{sort_apps, Filter, SortKey};
 pub use guide::{GuideStep, GUIDE_STEPS};
 pub use model::{
-    shell_join, size_to_bytes, AppType, InstalledApp, SourceKind, UninstallImpact, UninstallPlan,
-    UninstallResult, UpdateInfo,
+    shell_join, size_to_bytes, AppType, InstalledApp, SourceKind, SourceTone, UninstallImpact,
+    UninstallPlan, UninstallResult, UpdateInfo,
 };
 pub use self_update::{
     apply_self_update, check_self_update, detect_install_method, InstallMethod, SelfUpdateError,
