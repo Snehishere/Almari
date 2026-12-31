@@ -721,3 +721,5 @@ process.
 ## License
 
 Almari is free and open source software, released under the [MIT License](LICENSE).
+
+[![Star History Chart](https://star-history.com)](https://star-history.com)
