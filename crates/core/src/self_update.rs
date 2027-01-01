@@ -409,9 +409,17 @@ pub fn detect_install_method_for(exe: &Path, runner: &dyn CommandRunner) -> Inst
 
 /// Lowercase hexadecimal SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest.iter() {
+        // `sha2` 0.11's hybrid-array output no longer implements `LowerHex`.
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 /// Verify `bytes` against an expected hexadecimal SHA-256 digest.
