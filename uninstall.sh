@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
 # Uninstall Almari installed by install.sh (or installed into ~/.local).
+# Usage: curl -fsSL https://github.com/Snehishere/Almari/releases/latest/download/uninstall.sh | sh
 set -eu
 
 BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"

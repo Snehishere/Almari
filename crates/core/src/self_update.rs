@@ -192,6 +192,15 @@ fn release_arch() -> &'static str {
     }
 }
 
+/// C library fragment matching the release archive naming scheme.
+fn release_libc() -> &'static str {
+    if cfg!(target_env = "musl") {
+        "musl"
+    } else {
+        "gnu"
+    }
+}
+
 /// Strip a leading `v` and parse a semantic version.
 pub fn parse_version(value: &str) -> Option<Version> {
     let trimmed = value.trim().trim_start_matches('v');
@@ -230,7 +239,8 @@ pub fn parse_release_json(
         )));
     }
     let arch = release_arch();
-    let expected = format!("almari-{arch}-unknown-linux-gnu.tar.gz");
+    let libc = release_libc();
+    let expected = format!("almari-{arch}-unknown-linux-{libc}.tar.gz");
     let download_url = release
         .assets
         .iter()
@@ -367,10 +377,11 @@ pub fn detect_install_method_for(exe: &Path, runner: &dyn CommandRunner) -> Inst
     }
     // Probe system package ownership databases with read-only queries.
     let exe_str = exe.to_string_lossy().into_owned();
-    let probes: [(&str, &[&str], SourceKind); 3] = [
+    let probes: [(&str, &[&str], SourceKind); 4] = [
         ("rpm", &["-qf"], SourceKind::Dnf),
         ("dpkg", &["-S"], SourceKind::Apt),
         ("pacman", &["-Qo"], SourceKind::Pacman),
+        ("apk", &["info", "--who-owns"], SourceKind::Apk),
     ];
     for (program, args, source) in probes {
         let mut argv = vec![program.to_string()];
@@ -403,6 +414,12 @@ pub fn detect_install_method_for(exe: &Path, runner: &dyn CommandRunner) -> Inst
     }
     if find_in_path("pacman").is_some() && exe.starts_with("/usr") {
         return InstallMethod::SystemPackage(SourceKind::Pacman);
+    }
+    if find_in_path("apk").is_some()
+        && exe.starts_with("/usr")
+        && !exe.starts_with("/usr/local")
+    {
+        return InstallMethod::SystemPackage(SourceKind::Apk);
     }
     InstallMethod::UserStandalone
 }
@@ -956,7 +973,7 @@ mod tests {
     #[test]
     fn release_json_parsing_detects_update_and_assets() {
         let arch = release_arch();
-        let archive = format!("almari-{arch}-unknown-linux-gnu.tar.gz");
+        let archive = format!("almari-{arch}-unknown-linux-{}.tar.gz", release_libc());
         let json = serde_json::json!({
             "tag_name": "v0.2.0",
             "name": "Almari v0.2.0",
@@ -1008,11 +1025,12 @@ mod tests {
         );
         assert!(calls.lock().unwrap().is_empty());
 
-        // System paths query rpm, dpkg and pacman ownership.
+        // System paths query rpm, dpkg, pacman and apk ownership.
         for (program, source) in [
             ("rpm", SourceKind::Dnf),
             ("dpkg", SourceKind::Apt),
             ("pacman", SourceKind::Pacman),
+            ("apk", SourceKind::Apk),
         ] {
             let (runner, calls) = mock(move |argv| {
                 let prog = argv.first().map(String::as_str).unwrap_or("");
@@ -1053,6 +1071,12 @@ mod tests {
                 .upgrade_command()
                 .as_deref(),
             Some("yay -S almari-bin")
+        );
+        assert_eq!(
+            InstallMethod::SystemPackage(SourceKind::Apk)
+                .upgrade_command()
+                .as_deref(),
+            Some("sudo apk upgrade almari")
         );
         assert_eq!(InstallMethod::UserStandalone.upgrade_command(), None);
     }

@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # One-line installer for Almari (GUI, TUI and CLI) on any Linux distribution.
-# Usage: curl -fsSL https://raw.githubusercontent.com/Snehishere/Almari/main/install.sh | sh
+# Usage: curl -fsSL https://github.com/Snehishere/Almari/releases/latest/download/install.sh | sh
 set -eu
 
 REPO="Snehishere/Almari"
@@ -17,13 +17,20 @@ fi
 
 ARCH="$(uname -m)"
 case "$ARCH" in
-  x86_64|amd64) TARGET="x86_64-unknown-linux-gnu" ;;
-  aarch64|arm64) TARGET="aarch64-unknown-linux-gnu" ;;
+  x86_64|amd64) ARCH_TAG="x86_64" ;;
+  aarch64|arm64) ARCH_TAG="aarch64" ;;
   *)
     echo "Error: Unsupported architecture: $ARCH (supported: x86_64, aarch64)" >&2
     exit 1
     ;;
 esac
+
+if [ -f /etc/alpine-release ] || (ldd --version 2>&1 || true) | grep -qi musl; then
+  LIBC="musl"
+else
+  LIBC="gnu"
+fi
+TARGET="${ARCH_TAG}-unknown-linux-${LIBC}"
 
 mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR" "$METAINFO_DIR"
 
@@ -33,7 +40,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 ARCHIVE_NAME="almari-${TARGET}.tar.gz"
 URL="https://github.com/${REPO}/releases/latest/download/${ARCHIVE_NAME}"
 
-echo "Downloading Almari for ${ARCH}..."
+echo "Downloading Almari for ${ARCH} (${LIBC})..."
 if command -v curl >/dev/null 2>&1; then
   curl -fsSL "$URL" -o "$TMP_DIR/$ARCHIVE_NAME"
 elif command -v wget >/dev/null 2>&1; then
@@ -84,4 +91,7 @@ echo "Almari installed successfully!"
 echo "  • GUI: Search for 'Almari' in your app launcher."
 echo "  • CLI: ${BIN_DIR}/almari"
 echo "  • TUI: ${BIN_DIR}/almari-tui"
+if [ "$LIBC" = "musl" ]; then
+  echo "  • GUI libraries: install GTK 4.12+ and libadwaita 1.5+ (Alpine: apk add gtk4.0 libadwaita)."
+fi
 echo "  • Note: Make sure ${BIN_DIR} is in your PATH."

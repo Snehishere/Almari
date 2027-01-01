@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -42,7 +43,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc pkg-config libgtk-4-dev libadwaita-1-dev desktop-file-utils
+            gcc pkg-config libgtk-4-dev libadwaita-1-dev desktop-file-utils \
+            libarchive-tools zstd
+
+      - name: Resolve version
+        id: version
+        run: |
+          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            if [ "$VERSION" != "$CARGO_VERSION" ]; then
+              echo "Tag version $VERSION does not match Cargo.toml version $CARGO_VERSION" >&2
+              exit 1
+            fi
+          else
+            VERSION="$CARGO_VERSION"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building Almari $VERSION"
 
       - name: Validate desktop entry
         run: desktop-file-validate packaging/almari.desktop
@@ -81,38 +99,145 @@ jobs:
         env:
           NFPM_ARCH: ${{ matrix.nfpm_arch }}
           RPM_ARCH: ${{ matrix.rpm_arch }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION_CLEAN="${GITHUB_REF_NAME#v}"
-          NFPM_VERSION="$VERSION_CLEAN" nfpm package -f packaging/nfpm.yaml -p deb \
-            -t "almari_${VERSION_CLEAN}_${NFPM_ARCH}.deb"
-          NFPM_VERSION="$VERSION_CLEAN" nfpm package -f packaging/nfpm.yaml -p rpm \
-            -t "almari-${VERSION_CLEAN}-1.${RPM_ARCH}.rpm"
-          ls -lh almari-*.tar.gz almari_*.deb almari-*.rpm
+          NFPM_VERSION="$VERSION" nfpm package -f packaging/nfpm.yaml -p deb \
+            -t "almari_${VERSION}_${NFPM_ARCH}.deb"
+          NFPM_VERSION="$VERSION" nfpm package -f packaging/nfpm.yaml -p rpm \
+            -t "almari-${VERSION}-1.${RPM_ARCH}.rpm"
+          NFPM_VERSION="$VERSION" nfpm package -f packaging/nfpm-suse.yaml -p rpm \
+            -t "almari-${VERSION}-1.opensuse.${RPM_ARCH}.rpm"
+
+      - name: Build Arch Linux package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.rpm_arch }}
+        run: |
+          packaging/arch/build-package.sh "$VERSION" "$ARCH" dist/stage \
+            "almari-${VERSION}-1.${ARCH}.pkg.tar.zst"
+
+      - name: List release files
+        run: ls -lh almari-*.tar.gz almari_*.deb almari-*.rpm almari-*.pkg.tar.zst
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
           name: packages-${{ matrix.target }}
           path: |
-            almari-${{ matrix.target }}.tar.gz
-            almari_*_${{ matrix.nfpm_arch }}.deb
-            almari-*-1.${{ matrix.rpm_arch }}.rpm
+            almari-*.tar.gz
+            almari_*.deb
+            almari-*.rpm
+            almari-*.pkg.tar.zst
+          if-no-files-found: error
+
+  alpine:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64
+            os: ubuntu-24.04
+            alpine_arch: x86_64
+            musl_target: x86_64-unknown-linux-musl
+          - target: aarch64
+            os: ubuntu-24.04-arm
+            alpine_arch: aarch64
+            musl_target: aarch64-unknown-linux-musl
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve version
+        id: version
+        run: |
+          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            if [ "$VERSION" != "$CARGO_VERSION" ]; then
+              echo "Tag version $VERSION does not match Cargo.toml version $CARGO_VERSION" >&2
+              exit 1
+            fi
+          else
+            VERSION="$CARGO_VERSION"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building Almari $VERSION for Alpine"
+
+      - name: Build Alpine .apk and musl archive
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ALPINE_ARCH: ${{ matrix.alpine_arch }}
+          MUSL_TARGET: ${{ matrix.musl_target }}
+        run: |
+          mkdir -p out
+          docker run --rm \
+            -e VERSION="$VERSION" \
+            -e ALPINE_ARCH="$ALPINE_ARCH" \
+            -e MUSL_TARGET="$MUSL_TARGET" \
+            -v "$PWD:/src" -w /src \
+            alpine:edge sh -c '
+              set -eu
+              apk add --no-cache build-base pkgconf gtk4.0-dev libadwaita-dev \
+                rust cargo desktop-file-utils abuild
+              desktop-file-validate packaging/almari.desktop
+              cargo build --workspace --release --locked
+              cargo test --workspace --release --locked
+              mkdir -p dist/stage
+              cp target/release/almari target/release/almari-tui target/release/almari-gui dist/stage/
+              cp packaging/almari.desktop packaging/almari.svg \
+                packaging/io.github.almari.Almari.metainfo.xml LICENSE dist/stage/
+              tar -czf "out/almari-${MUSL_TARGET}.tar.gz" -C dist/stage \
+                almari almari-tui almari-gui almari.desktop almari.svg \
+                io.github.almari.Almari.metainfo.xml LICENSE
+              adduser -D builder
+              addgroup builder abuild
+              mkdir -p /home/builder/stage /home/builder/pkg
+              cp dist/stage/* /home/builder/stage/
+              sed "s/^pkgver=.*/pkgver=${VERSION}/" packaging/alpine/APKBUILD \
+                > /home/builder/pkg/APKBUILD
+              chown -R builder:builder /home/builder
+              su builder -c "cd /home/builder/pkg && abuild-keygen -a -n"
+              cp /home/builder/.config/abuild/*.rsa.pub /etc/apk/keys/
+              su builder -c "cd /home/builder/pkg && ALMARI_STAGE=/home/builder/stage abuild -r -P /home/builder/packages"
+              APK_PATH="$(find /home/builder/packages -name "almari-${VERSION}-r0.apk" -print -quit)"
+              test -n "$APK_PATH"
+              cp "$APK_PATH" "out/almari-${VERSION}-r0-${ALPINE_ARCH}.apk"
+            '
+          ls -lh out
+
+      - name: Upload Alpine artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: alpine-${{ matrix.target }}
+          path: out/*
           if-no-files-found: error
 
   release:
-    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - build
+      - alpine
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
+      - name: Add installer scripts
+        run: cp install.sh uninstall.sh dist/
+
       - name: Generate SHA256SUMS
         run: |
           cd dist
-          sha256sum almari-*.tar.gz almari_*_*.deb almari-*-1.*.rpm > SHA256SUMS
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish GitHub Release
@@ -120,8 +245,12 @@ jobs:
         with:
           files: |
             dist/almari-*.tar.gz
-            dist/almari_*_*.deb
-            dist/almari-*-1.*.rpm
+            dist/almari_*.deb
+            dist/almari-*.rpm
+            dist/almari-*.pkg.tar.zst
+            dist/almari-*.apk
+            dist/install.sh
+            dist/uninstall.sh
             dist/SHA256SUMS
           fail_on_unmatched_files: true
           generate_release_notes: true

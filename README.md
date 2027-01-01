@@ -70,11 +70,11 @@ https://github.com/user-attachments/assets/7a2c0bd7-df7c-4a24-b2c8-e34ca8007b28
 Works on every Linux distribution — GUI, TUI, and CLI, with no `sudo` required:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Snehishere/Almari/main/install.sh | sh
+curl -fsSL https://github.com/Snehishere/Almari/releases/latest/download/install.sh | sh
 ```
 
-The installer detects `x86_64` or `aarch64`, downloads the matching latest release
-archive, and installs:
+The installer detects `x86_64` or `aarch64` and glibc or musl, downloads the
+matching latest release archive, and installs:
 
 - `almari-gui`, `almari-tui`, and `almari` into `~/.local/bin` (or `$XDG_BIN_HOME`)
 - the desktop entry, icon, and AppStream metadata into `~/.local/share` (or `$XDG_DATA_HOME`)
@@ -100,27 +100,39 @@ attached to the [v0.3.0 release](https://github.com/Snehishere/Almari/releases/t
 | **Debian / Ubuntu / Mint / Pop!_OS** | arm64 | [`almari_0.3.0_arm64.deb`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari_0.3.0_arm64.deb) | `sudo apt install ./almari_0.3.0_arm64.deb` |
 | **Fedora / RHEL / Rocky / AlmaLinux** | x86_64 | [`almari-0.3.0-1.x86_64.rpm`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-0.3.0-1.x86_64.rpm) | `sudo dnf install ./almari-0.3.0-1.x86_64.rpm` |
 | **Fedora / RHEL / Rocky / AlmaLinux** | aarch64 | [`almari-0.3.0-1.aarch64.rpm`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-0.3.0-1.aarch64.rpm) | `sudo dnf install ./almari-0.3.0-1.aarch64.rpm` |
+| **openSUSE Tumbleweed / Leap 16+** | x86_64 | [`almari-0.3.0-1.opensuse.x86_64.rpm`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-0.3.0-1.opensuse.x86_64.rpm) | `sudo zypper install ./almari-0.3.0-1.opensuse.x86_64.rpm` |
+| **openSUSE Tumbleweed / Leap 16+** | aarch64 | [`almari-0.3.0-1.opensuse.aarch64.rpm`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-0.3.0-1.opensuse.aarch64.rpm) | `sudo zypper install ./almari-0.3.0-1.opensuse.aarch64.rpm` |
+| **Arch Linux / Manjaro / EndeavourOS** | x86_64 | [`almari-0.3.0-1.x86_64.pkg.tar.zst`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-0.3.0-1.x86_64.pkg.tar.zst) | `sudo pacman -U ./almari-0.3.0-1.x86_64.pkg.tar.zst` |
+| **Arch Linux / Manjaro / EndeavourOS** | aarch64 | [`almari-0.3.0-1.aarch64.pkg.tar.zst`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-0.3.0-1.aarch64.pkg.tar.zst) | `sudo pacman -U ./almari-0.3.0-1.aarch64.pkg.tar.zst` |
+| **Alpine Linux** | x86_64 | [`almari-0.3.0-r0-x86_64.apk`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-0.3.0-r0-x86_64.apk) | `sudo apk add --allow-untrusted ./almari-0.3.0-r0-x86_64.apk` |
+| **Alpine Linux** | aarch64 | [`almari-0.3.0-r0-aarch64.apk`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-0.3.0-r0-aarch64.apk) | `sudo apk add --allow-untrusted ./almari-0.3.0-r0-aarch64.apk` |
 | **Generic Linux archive** (glibc 2.39+) | x86_64 | [`almari-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-x86_64-unknown-linux-gnu.tar.gz) | `tar -xzf almari-x86_64-unknown-linux-gnu.tar.gz` then run `./almari-gui`, `./almari-tui` or `./almari` |
 | **Generic Linux archive** (glibc 2.39+) | aarch64 | [`almari-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-aarch64-unknown-linux-gnu.tar.gz) | `tar -xzf almari-aarch64-unknown-linux-gnu.tar.gz` then run `./almari-gui`, `./almari-tui` or `./almari` |
+| **Generic Linux archive** (musl) | x86_64 | [`almari-x86_64-unknown-linux-musl.tar.gz`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-x86_64-unknown-linux-musl.tar.gz) | `tar -xzf almari-x86_64-unknown-linux-musl.tar.gz` then run `./almari-gui`, `./almari-tui` or `./almari` |
+| **Generic Linux archive** (musl) | aarch64 | [`almari-aarch64-unknown-linux-musl.tar.gz`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-aarch64-unknown-linux-musl.tar.gz) | `tar -xzf almari-aarch64-unknown-linux-musl.tar.gz` then run `./almari-gui`, `./almari-tui` or `./almari` |
+| **Installer scripts** | all | [`install.sh`](https://github.com/Snehishere/Almari/releases/latest/download/install.sh) / [`uninstall.sh`](https://github.com/Snehishere/Almari/releases/latest/download/uninstall.sh) | always downloads the latest release |
 | **Checksums** | all | [`SHA256SUMS`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/SHA256SUMS) | `sha256sum -c SHA256SUMS` |
 
-The `.deb` and `.rpm` packages install `almari`, `almari-tui`, `almari-gui`, the
-desktop entry, icon and AppStream metadata system-wide. The generic archives
-contain the three binaries plus the desktop assets and `LICENSE` at the archive
-root; `install.sh` (above) downloads the archive for your architecture and
-installs everything under `$XDG_BIN_HOME` / `$XDG_DATA_HOME`. The GUI binary needs
-GTK 4.12+ and libadwaita 1.5+ on the host; the CLI, TUI and core engine have no
-GTK dependency. Binaries are built on Ubuntu 24.04, so they require glibc 2.39+.
+The `.deb`, `.rpm`, openSUSE `.rpm`, Arch `.pkg.tar.zst` and Alpine `.apk` packages
+install `almari`, `almari-tui`, `almari-gui`, the desktop entry, icon, AppStream
+metadata and license system-wide. The generic archives contain the three binaries
+plus the desktop assets and `LICENSE` at the archive root; `install.sh` (above)
+detects your architecture and glibc/musl, downloads the matching latest archive,
+and installs everything under `$XDG_BIN_HOME` / `$XDG_DATA_HOME`. The GUI binary
+needs GTK 4.12+ and libadwaita 1.5+ on the host; the CLI, TUI and core engine have
+no GTK dependency. glibc binaries are built on Ubuntu 24.04 and require glibc
+2.39+; musl binaries and `.apk` packages are built natively on Alpine.
 
 Distribution-specific options for v0.3.0:
 
-- **Arch Linux / Manjaro / EndeavourOS** — AUR `almari-bin` (`packaging/aur/PKGBUILD`
-  installs the v0.3.0 release archives), or use the generic archive above.
+- **Arch Linux / Manjaro / EndeavourOS** — install the `.pkg.tar.zst` above, use
+  the AUR `almari-bin` (`packaging/aur/PKGBUILD`), or use the generic archive.
 - **Fedora / RHEL** — COPR repository: `sudo dnf copr enable snehishere/almari && sudo dnf install almari`,
   or install the RPM above directly.
-- **openSUSE Tumbleweed / Leap, Alpine, NixOS and other distributions** — use the
-  generic archive (or `install.sh`) with GTK 4.12+/libadwaita 1.5+ installed, or
-  [build from source](#building-from-source).
+- **openSUSE Tumbleweed / Leap 16+** — install the openSUSE RPM above.
+- **Alpine Linux** — install the `.apk` above, use the musl archive, or run `install.sh`.
+- **NixOS and other distributions** — use the generic archive (or `install.sh`) with
+  GTK 4.12+/libadwaita 1.5+ installed, or [build from source](#building-from-source).
 - **Homebrew on Linux** — formula template in `packaging/homebrew/almari.rb`
   (source build; see [`packaging/README.md`](packaging/README.md)).
 - **Flatpak** — local manifest `packaging/flatpak/io.github.almari.Almari.yaml`
@@ -128,18 +140,20 @@ Distribution-specific options for v0.3.0:
 - **From source** — see [Building from source](#building-from-source), or run
   `packaging/install-local.sh target/release`.
 - **Packaging recipes** — AUR `PKGBUILD`, Fedora COPR spec, Debian packaging tree,
-  Flatpak manifest, and Homebrew formula live in [`packaging/`](packaging/README.md).
+  Arch and Alpine build recipes, openSUSE nFPM config, Flatpak manifest, and
+  Homebrew formula live in [`packaging/`](packaging/README.md).
 
-Every release also publishes a `SHA256SUMS` asset covering the tarballs, `.deb` and
-`.rpm` files — the built-in self-updater (`almari self-update`) verifies downloads
-against it before replacing user-space binaries.
+Every release also publishes a `SHA256SUMS` asset covering the tarballs, `.deb`,
+`.rpm`, Arch and Alpine packages, plus `install.sh` and `uninstall.sh` — the
+built-in self-updater (`almari self-update`) verifies downloads against it before
+replacing user-space binaries.
 
 ### Uninstall
 
 To remove an installation created by `install.sh`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Snehishere/Almari/main/uninstall.sh | sh
+curl -fsSL https://github.com/Snehishere/Almari/releases/latest/download/uninstall.sh | sh
 ```
 
 ## Frontends
@@ -203,7 +217,7 @@ almari/
 ├── uninstall.sh                # removes an install.sh installation
 ├── .github/
 │   ├── workflows/ci.yml        # build + test on pushes and pull requests
-│   ├── workflows/release.yml   # tagged releases: tarballs + .deb + .rpm
+│   ├── workflows/release.yml   # tagged releases: all distro packages + installer scripts
 │   ├── ISSUE_TEMPLATE/         # bug report and feature request forms
 │   └── PULL_REQUEST_TEMPLATE.md
 ├── crates/
@@ -233,10 +247,13 @@ almari/
 │   └── gui/
 │       ├── assets/             # Almari SVG app icon
 │       └── src/{main,view,style}.rs   # `almari-gui`
-├── packaging/                  # nFPM, AUR, COPR/RPM, Debian, Flatpak, Homebrew, desktop/AppStream/icon
+├── packaging/                  # nFPM, AUR, COPR/RPM, Arch, Alpine, Debian, Flatpak, Homebrew, assets
 │   ├── almari.desktop          # XDG desktop entry (Exec=almari-gui)
 │   ├── almari.svg              # scalable app icon
-│   ├── nfpm.yaml               # .deb / .rpm package definition for CI
+│   ├── nfpm.yaml               # .deb / Fedora .rpm package definition for CI
+│   ├── nfpm-suse.yaml          # openSUSE .rpm package definition for CI
+│   ├── arch/build-package.sh   # Arch .pkg.tar.zst builder for CI
+│   ├── alpine/APKBUILD         # Alpine .apk recipe for CI
 │   ├── aur/PKGBUILD            # Arch AUR almari-bin
 │   ├── rpm/almari.spec         # Fedora COPR / RPM spec
 │   └── debian/                 # full Debian packaging tree

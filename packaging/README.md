@@ -18,34 +18,45 @@ Build-time baseline (see the root README): Rust 1.92+, GTK 4.12+, libadwaita
 ## Universal one-line installer
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Snehishere/Almari/main/install.sh | sh
+curl -fsSL https://github.com/Snehishere/Almari/releases/latest/download/install.sh | sh
 ```
 
-`install.sh` detects `x86_64`/`aarch64`, downloads
+`install.sh` detects `x86_64`/`aarch64` and glibc/musl, downloads
 `https://github.com/Snehishere/Almari/releases/latest/download/almari-<target>.tar.gz`,
 installs the binaries into `$XDG_BIN_HOME` (default `~/.local/bin`), installs
 `almari.desktop`, `almari.svg` and the AppStream metadata under
 `$XDG_DATA_HOME` (default `~/.local/share`), rewrites the desktop `Exec=` line
 to the absolute install path, and refreshes desktop/icon caches. No `sudo` is
-required. Remove the installation with `uninstall.sh` at the repository root.
+required. Remove the installation with the release-attached `uninstall.sh`:
+
+```bash
+curl -fsSL https://github.com/Snehishere/Almari/releases/latest/download/uninstall.sh | sh
+```
 
 ## GitHub Actions release workflow
 
-`.github/workflows/release.yml` runs on every `v*` tag. It builds the workspace
-natively on `ubuntu-24.04` (x86_64) and `ubuntu-24.04-arm` (aarch64) with Rust
-stable, GTK 4 development packages and libadwaita 1.5 development packages, runs
-the tests, and produces:
+`.github/workflows/release.yml` runs on every `v*` tag (and can be dispatched
+manually to test the build without publishing). It builds and tests the workspace
+natively on `ubuntu-24.04` (x86_64) and `ubuntu-24.04-arm` (aarch64), and builds
+Alpine packages natively in an `alpine:edge` container on each architecture. The
+release publishes:
 
-- `almari-x86_64-unknown-linux-gnu.tar.gz`
-- `almari-aarch64-unknown-linux-gnu.tar.gz`
+- `almari-x86_64-unknown-linux-gnu.tar.gz`, `almari-aarch64-unknown-linux-gnu.tar.gz`
+- `almari-x86_64-unknown-linux-musl.tar.gz`, `almari-aarch64-unknown-linux-musl.tar.gz`
 - `almari_<version>_amd64.deb`, `almari_<version>_arm64.deb`
-- `almari-<version>-1.x86_64.rpm`, `almari-<version>-1.aarch64.rpm`
+- `almari-<version>-1.x86_64.rpm`, `almari-<version>-1.aarch64.rpm` (Fedora/RHEL)
+- `almari-<version>-1.opensuse.x86_64.rpm`, `almari-<version>-1.opensuse.aarch64.rpm`
+- `almari-<version>-1.x86_64.pkg.tar.zst`, `almari-<version>-1.aarch64.pkg.tar.zst` (Arch)
+- `almari-<version>-r0-x86_64.apk`, `almari-<version>-r0-aarch64.apk` (Alpine)
+- `install.sh`, `uninstall.sh` and `SHA256SUMS`
 
 Release tarballs contain the three binaries, `almari.desktop`, `almari.svg`,
 `io.github.almari.Almari.metainfo.xml` and `LICENSE` at the archive root. The
-workflow installs a pinned nFPM release binary and uses `nfpm.yaml` to package
-the staged binaries, then publishes a `SHA256SUMS` asset covering every tarball,
-`.deb` and `.rpm` (used by the built-in self-updater to verify downloads).
+workflow installs a pinned nFPM release binary and uses `nfpm.yaml` and
+`nfpm-suse.yaml` to package the staged binaries, creates Arch packages with
+`arch/build-package.sh`, and packages Alpine binaries with `alpine/APKBUILD` in
+an Alpine container. It then publishes a `SHA256SUMS` asset covering every
+release asset (used by the built-in self-updater to verify downloads).
 
 The `v0.3.0` checksum entries in `aur/PKGBUILD` (both release tarballs, from
 the release `SHA256SUMS` asset) and `homebrew/almari.rb` (the `v0.3.0` tag
