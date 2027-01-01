@@ -1,0 +1,37 @@
+# Maintainer: Snehishere <snehishere@users.noreply.github.com>
+# Packages release binaries staged by the release workflow (or a local build).
+# Set ALMARI_STAGE to the directory containing almari, almari-tui, almari-gui,
+# almari.desktop, almari.svg, io.github.almari.Almari.metainfo.xml and LICENSE.
+# It defaults to ../stage relative to this APKBUILD directory.
+pkgname=almari
+pkgver=0.3.0
+pkgrel=0
+pkgdesc="Universal Linux installed apps inventory (GUI, CLI, TUI)"
+url="https://github.com/Snehishere/Almari"
+arch="x86_64 aarch64"
+license="MIT"
+depends="gtk4.0 libadwaita"
+options="!check"
+builddir="$srcdir"
+
+package() {
+	stage="${ALMARI_STAGE:-$startdir/../stage}"
+	for file in almari almari-tui almari-gui almari.desktop almari.svg \
+		io.github.almari.Almari.metainfo.xml LICENSE; do
+		if [ ! -f "$stage/$file" ]; then
+			error "missing staged file: $stage/$file"
+		fi
+	done
+
+	install -Dm755 "$stage/almari" "$pkgdir/usr/bin/almari"
+	install -Dm755 "$stage/almari-tui" "$pkgdir/usr/bin/almari-tui"
+	install -Dm755 "$stage/almari-gui" "$pkgdir/usr/bin/almari-gui"
+	install -Dm644 "$stage/almari.desktop" \
+		"$pkgdir/usr/share/applications/almari.desktop"
+	install -Dm644 "$stage/almari.svg" \
+		"$pkgdir/usr/share/icons/hicolor/scalable/apps/almari.svg"
+	install -Dm644 "$stage/io.github.almari.Almari.metainfo.xml" \
+		"$pkgdir/usr/share/metainfo/io.github.almari.Almari.metainfo.xml"
+	install -Dm644 "$stage/LICENSE" \
+		"$pkgdir/usr/share/licenses/almari/LICENSE"
+}
