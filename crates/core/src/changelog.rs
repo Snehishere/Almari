@@ -16,6 +16,20 @@ pub struct ReleaseNotes {
 /// Embedded releases, newest first.
 pub const RELEASES: &[ReleaseNotes] = &[
     ReleaseNotes {
+        version: "0.3.0",
+        date: "2027-01-01",
+        title: "What's New in Almari v0.3.0",
+        summary: "mise support, AppImage detection, a redesigned TUI and unified source colors.",
+        highlights: &[
+            "New mise provider for globally configured developer tools with scan, uninstall, updates and reinstall scripts",
+            "AppImage detection now scans Gear Lever, AppImageLauncher, Downloads and custom appimage_dirs, reads .desktop Exec entries, deduplicates by path and reports file size",
+            "Redesigned TUI with a rounded three-pane layout, top bar updates pill, always-visible search, context-aware keycap footer and narrow Details modal",
+            "TUI polish: GUI-matched source colors, primary-provider-only source column, wide Unicode width handling, scrollable modals and wrapped footers",
+            "GUI refinements: compact controls and separate Copy Uninstall Command and Copy Update Command actions",
+            "Dependency refresh: sha2 0.11 compatibility and updated GitHub Actions",
+        ],
+    },
+    ReleaseNotes {
         version: "0.2.0",
         date: "2026-12-31",
         title: "What's New in Almari v0.2.0",
@@ -111,14 +125,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_release_notes_cover_current_version_and_020() {
+    fn embedded_release_notes_cover_current_version_and_history() {
         let current = current_version();
+        assert_eq!(current, "0.3.0");
         assert!(release_for(current).is_some(), "missing release notes for {current}");
-        let notes = release_for("0.2.0").unwrap();
-        assert_eq!(notes.version, "0.2.0");
-        assert!(notes.title.contains("What's New in Almari v0.2.0"));
-        assert!(notes.highlights.iter().any(|line| line.contains("Snapshot")));
-        assert!(notes.highlights.iter().any(|line| line.contains("self-updater")));
+        assert_eq!(latest_release().version, "0.3.0");
+        let notes = release_for("0.3.0").unwrap();
+        assert_eq!(notes.version, "0.3.0");
+        assert!(notes.title.contains("What's New in Almari v0.3.0"));
+        assert!(notes.highlights.iter().any(|line| line.contains("mise")));
+        let previous = release_for("0.2.0").unwrap();
+        assert_eq!(previous.version, "0.2.0");
+        assert!(previous.title.contains("What's New in Almari v0.2.0"));
+        assert!(previous.highlights.iter().any(|line| line.contains("Snapshot")));
+        assert!(previous.highlights.iter().any(|line| line.contains("self-updater")));
+        assert!(release_for("v0.3.0").is_some());
         assert!(release_for("v0.2.0").is_some());
         assert!(release_for("0.1.0").is_some());
     }
@@ -127,12 +148,13 @@ mod tests {
     fn formatting_includes_title_and_every_highlight() {
         let text = format_release(latest_release());
         assert!(text.contains("What's New in Almari"));
-        assert!(text.contains("Released 2026-12-31"));
+        assert!(text.contains("Released 2027-01-01"));
         for highlight in latest_release().highlights {
             assert!(text.contains(highlight));
         }
-        assert_eq!(whats_new_title("v0.2.0"), latest_release().title);
+        assert_eq!(whats_new_title("v0.3.0"), latest_release().title);
         assert_eq!(whats_new_title("9.9.9"), "What's New in Almari v9.9.9");
         assert!(format_all().contains("Almari v0.1.0"));
+        assert!(format_all().contains("What's New in Almari v0.2.0"));
     }
 }

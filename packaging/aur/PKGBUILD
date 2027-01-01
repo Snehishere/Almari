@@ -1,6 +1,6 @@
 # Maintainer: Snehishere <snehishere@users.noreply.github.com>
 pkgname=almari-bin
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Universal Linux app inventory across GUI, CLI, Flatpak, Snap, Distrobox, and native packages"
 arch=('x86_64' 'aarch64')
@@ -14,12 +14,14 @@ optdepends=(
   'snapd: Snap discovery and removal'
   'distrobox: Distrobox containers and exported apps'
   'nix: Nix profile packages'
+  'mise: mise global toolchains'
 )
 source_x86_64=("${url}/releases/download/v${pkgver}/almari-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("${url}/releases/download/v${pkgver}/almari-aarch64-unknown-linux-gnu.tar.gz")
-# Digests from the v0.2.0 release SHA256SUMS asset.
-sha256sums_x86_64=('6a50c4d1a50d0139cf4325385b88fb9d47f3613d4e74de5dfd2bc257656789fc')
-sha256sums_aarch64=('ec3715fa300dec62c0106678d5bf56ede9e7514c65a1087b6951fee83337738f')
+# Placeholders until the v0.3.0 release workflow publishes SHA256SUMS.
+# Replace SKIP with the digests from the v0.3.0 release SHA256SUMS asset.
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
 
 package() {
   install -Dm755 "${srcdir}/almari" "${pkgdir}/usr/bin/almari"

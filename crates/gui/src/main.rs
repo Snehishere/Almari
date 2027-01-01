@@ -3303,7 +3303,7 @@ fn show_preferences_dialog(ctx: &Rc<Ctx>) {
         &updates_group,
         ctx,
         "Auto-update user-space apps",
-        "Silently update Flatpak user, Homebrew, pipx, Cargo and npm apps when updates are found",
+        "Silently update Flatpak user, Homebrew, pipx, Cargo, npm and mise apps when updates are found",
         config.auto_update_userspace,
         |cfg, value| cfg.auto_update_userspace = value,
     );

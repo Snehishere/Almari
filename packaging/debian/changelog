@@ -1,3 +1,16 @@
+almari (0.3.0-1) unstable; urgency=medium
+
+  * New upstream release.
+    - New mise provider for globally configured tools (scan, uninstall,
+      updates and reinstall scripts)
+    - AppImage detection for Gear Lever/AppImageLauncher/custom dirs and
+      .desktop Exec entries
+    - Redesigned TUI with responsive narrow mode, shared GUI colors,
+      primary-provider list labels, Unicode width handling and scrollable
+      modals, plus compact GUI refinements
+
+ -- Snehishere <snehishere@users.noreply.github.com>  Fri, 01 Jan 2027 00:00:00 +0000
+
 almari (0.2.0-1) unstable; urgency=medium
 
   * New upstream release.

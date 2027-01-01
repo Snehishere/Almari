@@ -31,7 +31,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "almari-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "almari-core",
  "clap",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "almari-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "rayon",
@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "almari-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "almari-core",
  "glib",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "almari-tui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "almari-core",
  "ratatui",

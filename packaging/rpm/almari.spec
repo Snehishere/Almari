@@ -1,5 +1,5 @@
 Name:           almari
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Universal Linux installed applications inventory
 
@@ -19,12 +19,13 @@ Requires:       libadwaita%{?_isa} >= 1.5
 Recommends:     flatpak
 Recommends:     distrobox
 Suggests:       snapd
+Suggests:       mise
 
 %description
 Almari builds a complete, deduplicated inventory of installed applications
 across native package managers (DNF, APT, Pacman, Zypper, APK), Flatpak, Snap,
-Distrobox, AppImages, developer toolchains (Cargo, pipx, npm, Homebrew),
-local binaries and .desktop-only entries. It ships a GNOME (GTK 4 +
+Distrobox, AppImages, developer toolchains (Cargo, pipx, npm, Homebrew,
+mise), local binaries and .desktop-only entries. It ships a GNOME (GTK 4 +
 libadwaita) app, a terminal UI and a CLI, all sharing one safety-first
 uninstall flow with dry-run previews, typed confirmation for protected
 system components, and post-removal verification.
@@ -58,6 +59,12 @@ cargo test --workspace --locked
 %{_datadir}/icons/hicolor/scalable/apps/almari.svg
 
 %changelog
+* Fri Jan 01 2027 Snehishere <snehishere@users.noreply.github.com> - 0.3.0-1
+- New mise provider with scan, uninstall, updates and reinstall export
+- AppImage detection for Gear Lever/AppImageLauncher/custom dirs and .desktop Exec entries
+- Redesigned TUI with shared GUI colors, narrow Details modal and scrollable modals
+- Compact GUI refinements and separate Copy Uninstall/Update Command actions
+
 * Thu Dec 31 2026 Snehishere <snehishere@users.noreply.github.com> - 0.2.0-1
 - Per-provider update checking, single updates, grouped Update All and pinning
 - Almari self-updater with SHA-256 verification and background check preferences

@@ -29,6 +29,7 @@ pub fn dev_sources() -> Vec<SourceKind> {
         SourceKind::Pipx,
         SourceKind::Npm,
         SourceKind::Homebrew,
+        SourceKind::Mise,
     ]
 }
 
@@ -488,7 +489,9 @@ mod tests {
         assert_eq!(parse_source_selector("Local-Bin").unwrap(), vec![SourceKind::LocalBin]);
         assert_eq!(parse_source_selector("all").unwrap().len(), SourceKind::ALL.len());
         assert_eq!(parse_source_selector("native").unwrap(), native_sources());
-        assert_eq!(parse_source_selector("dev").unwrap().len(), 4);
+        assert_eq!(parse_source_selector("dev").unwrap().len(), 5);
+        assert!(parse_source_selector("dev").unwrap().contains(&SourceKind::Mise));
+        assert_eq!(parse_source_selector("mise").unwrap(), vec![SourceKind::Mise]);
         assert!(parse_source_selector("universal").unwrap().contains(&SourceKind::Flatpak));
         assert!(parse_source_selector("nonsense").is_err());
 

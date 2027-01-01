@@ -1,6 +1,7 @@
-//! Developer-ecosystem CLI providers: Cargo, pipx, npm (global) and Homebrew.
+//! Developer-ecosystem CLI providers: Cargo, pipx, npm (global), Homebrew and
+//! mise.
 //!
-//! All four expose one explicitly-installed package list with no dependency
+//! All five expose one explicitly-installed package list with no dependency
 //! noise, so discovery is a single command per tool plus tolerant parsing of
 //! the documented output format.
 
@@ -1005,6 +1006,303 @@ fn build_brew_apps(
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// mise
+// ---------------------------------------------------------------------------
+
+pub struct MiseProvider {
+    runner: Arc<dyn CommandRunner>,
+}
+
+impl MiseProvider {
+    pub fn new() -> Self {
+        Self::with_runner(Arc::new(SystemRunner))
+    }
+
+    pub fn with_runner(runner: Arc<dyn CommandRunner>) -> Self {
+        Self { runner }
+    }
+}
+
+impl Default for MiseProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppSource for MiseProvider {
+    fn name(&self) -> &'static str {
+        "mise"
+    }
+
+    fn is_available(&self) -> bool {
+        crate::exec::command_exists("mise")
+    }
+
+    fn scan(&self) -> Result<Vec<InstalledApp>, ProviderError> {
+        // Global config is the mise equivalent of the explicitly-installed
+        // lists exposed by the other developer tool providers. Older mise
+        // releases that reject `--global` fall back to every installed version.
+        match self.scan_with(&["ls", "--global", "--installed", "--json"]) {
+            Ok(apps) => Ok(apps),
+            Err(_) => self.scan_with(&["ls", "--installed", "--json"]),
+        }
+    }
+
+    fn check_updates(&self) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        match self.check_updates_with(&["outdated", "--global", "--json"]) {
+            Ok(updates) => Ok(updates),
+            Err(err @ ProviderError::Timeout { .. }) => Err(err),
+            Err(_) => self.check_updates_with(&["outdated", "--json"]),
+        }
+    }
+}
+
+impl MiseProvider {
+    fn check_updates_with(
+        &self,
+        args: &[&str],
+    ) -> Result<HashMap<String, UpdateInfo>, ProviderError> {
+        let command = argv("mise", args);
+        match run_update_check(self.runner.as_ref(), "mise", &command) {
+            Ok(output) => {
+                if output.stdout.trim().is_empty() {
+                    if output.success || output.stderr.trim().is_empty() {
+                        Ok(HashMap::new())
+                    } else {
+                        Err(ProviderError::command("mise", &output))
+                    }
+                } else {
+                    parse_mise_outdated_json(&output.stdout)
+                        .map_err(|err| ProviderError::parse("mise", err))
+                }
+            }
+            Err(err) if err.is_missing_program() => Ok(HashMap::new()),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn scan_with(&self, args: &[&str]) -> Result<Vec<InstalledApp>, ProviderError> {
+        let command = argv("mise", args);
+        let output = run(self.runner.as_ref(), "mise", &command)?;
+        if output.stdout.trim().is_empty() {
+            return if output.success {
+                Ok(Vec::new())
+            } else {
+                Err(ProviderError::command("mise", &output))
+            };
+        }
+        match parse_mise_ls_json(&output.stdout) {
+            Ok(tools) => Ok(build_mise_apps(&tools)),
+            Err(parse_error) => {
+                if output.success {
+                    Err(ProviderError::parse("mise", parse_error))
+                } else {
+                    Err(ProviderError::command("mise", &output))
+                }
+            }
+        }
+    }
+}
+
+/// One `mise`-managed tool from `mise ls --json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MiseTool {
+    pub name: String,
+    pub version: Option<String>,
+    /// Every installed version reported for this tool.
+    pub versions: Vec<String>,
+    pub install_path: Option<PathBuf>,
+    pub source_path: Option<String>,
+}
+
+/// Parse `mise ls --json` (an object keyed by tool name):
+///
+/// ```json
+/// {"node": [{"version": "24.21.0", "install_path": "…", "installed": true, "active": true}]}
+/// ```
+///
+/// The active installed version is preferred for display; records explicitly
+/// marked `"installed": false` are ignored, and both array and single-object
+/// per-tool shapes are accepted for compatibility with older releases.
+pub fn parse_mise_ls_json(output: &str) -> Result<Vec<MiseTool>, String> {
+    let value: Value = serde_json::from_str(output).map_err(|err| err.to_string())?;
+    let Some(object) = value.as_object() else {
+        return Err("expected a JSON object keyed by tool name".to_string());
+    };
+    let mut tools = Vec::new();
+    for (raw_name, entries) in object {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let records: Vec<&Value> = match entries {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(_) => vec![entries],
+            _ => continue,
+        };
+        let mut chosen: Option<(&Value, bool)> = None;
+        let mut versions: Vec<String> = Vec::new();
+        for record in records {
+            if record.get("installed").and_then(Value::as_bool) == Some(false) {
+                continue;
+            }
+            if let Some(version) = record
+                .get("version")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|version| !version.is_empty())
+            {
+                if !versions.iter().any(|existing| existing == version) {
+                    versions.push(version.to_string());
+                }
+            }
+            let active = record
+                .get("active")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match chosen {
+                None => chosen = Some((record, active)),
+                Some((_, false)) if active => chosen = Some((record, true)),
+                _ => {}
+            }
+        }
+        let Some((record, _)) = chosen else {
+            continue;
+        };
+        let version = record
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|version| !version.is_empty())
+            .map(str::to_string)
+            .or_else(|| versions.first().cloned());
+        let install_path = record
+            .get("install_path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let source_path = mise_source_path(record.get("source"));
+        tools.push(MiseTool {
+            name: name.to_string(),
+            version,
+            versions,
+            install_path,
+            source_path,
+        });
+    }
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(tools)
+}
+
+fn mise_source_path(source: Option<&Value>) -> Option<String> {
+    match source? {
+        Value::String(path) => non_empty_trimmed(path),
+        Value::Object(map) => map
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(non_empty_trimmed),
+        _ => None,
+    }
+}
+
+fn non_empty_trimmed(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Parse `mise outdated --json`:
+///
+/// ```json
+/// {"node": {"requested": "24", "current": "24.21.0", "latest": "24.22.0"}}
+/// ```
+pub fn parse_mise_outdated_json(output: &str) -> Result<HashMap<String, UpdateInfo>, String> {
+    let value: Value = serde_json::from_str(output).map_err(|err| err.to_string())?;
+    let Some(object) = value.as_object() else {
+        return Err("expected a JSON object of outdated tools".to_string());
+    };
+    let mut updates = HashMap::new();
+    for (name, info) in object {
+        if name.is_empty() {
+            continue;
+        }
+        let current = info
+            .get("current")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let available = info
+            .get("latest")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if available.is_empty() || available == current {
+            continue;
+        }
+        if let Some(update) = make_update_info(SourceKind::Mise, name, current, available, &[]) {
+            updates.insert(name.clone(), update);
+        }
+    }
+    Ok(updates)
+}
+
+fn mise_data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("MISE_DATA_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("mise");
+        }
+    }
+    home_dir().join(".local/share/mise")
+}
+
+fn mise_binary_name(tool: &str) -> &str {
+    tool.rsplit([':', '/']).next().unwrap_or(tool)
+}
+
+fn mise_exec_candidate(tool: &MiseTool, data_dir: &Path) -> Option<String> {
+    let bin_name = mise_binary_name(&tool.name);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(install_path) = &tool.install_path {
+        candidates.push(install_path.join("bin").join(&tool.name));
+        candidates.push(install_path.join("bin").join(bin_name));
+        candidates.push(install_path.join(bin_name));
+    }
+    candidates.push(data_dir.join("shims").join(&tool.name));
+    candidates.push(data_dir.join("shims").join(bin_name));
+    candidates
+        .iter()
+        .find(|path| is_executable_file(path))
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+fn build_mise_apps(tools: &[MiseTool]) -> Vec<InstalledApp> {
+    let data_dir = mise_data_dir();
+    tools
+        .iter()
+        .map(|tool| {
+            InstalledApp::new(SourceKind::Mise, &tool.name, &tool.name)
+                .with_app_type(AppType::Cli)
+                .with_optional_version(tool.version.clone())
+                .with_optional_exec_path(mise_exec_candidate(tool, &data_dir))
+                .with_origin("mise (global)")
+                .with_uninstall(vec![
+                    "mise".to_string(),
+                    "uninstall".to_string(),
+                    "--all".to_string(),
+                    tool.name.clone(),
+                ])
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1305,4 +1603,158 @@ mod tests {
         assert!(parse_brew_outdated_json("{broken").is_err());
     }
 
+    fn mise_provider(
+        handler: impl Fn(&[String]) -> Result<crate::exec::CommandOutput, crate::exec::ExecError>
+            + Send
+            + Sync
+            + 'static,
+    ) -> (MiseProvider, Arc<std::sync::Mutex<Vec<Vec<String>>>>) {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            MiseProvider::with_runner(Arc::new(BrewMock {
+                calls: calls.clone(),
+                handler: Box::new(handler),
+            })),
+            calls,
+        )
+    }
+
+    #[test]
+    fn parses_mise_ls_json_and_prefers_active_version() {
+        let fixture = include_str!("../../tests/fixtures/mise_ls.json");
+        let tools = parse_mise_ls_json(fixture).unwrap();
+        let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(names, vec!["legacy", "node", "python"]);
+
+        let node = tools.iter().find(|tool| tool.name == "node").unwrap();
+        assert_eq!(node.version.as_deref(), Some("24.21.0"));
+        assert_eq!(node.versions, vec!["22.11.0", "24.21.0"]);
+        assert_eq!(
+            node.install_path.as_deref(),
+            Some(Path::new("/home/user/.local/share/mise/installs/node/24.21.0"))
+        );
+        assert_eq!(
+            node.source_path.as_deref(),
+            Some("/home/user/.config/mise/config.toml")
+        );
+
+        // Records marked installed=false are ignored even if present.
+        assert!(!tools.iter().any(|tool| tool.name == "missing-tool"));
+        // Legacy records without installed/active flags and with string sources.
+        let legacy = tools.iter().find(|tool| tool.name == "legacy").unwrap();
+        assert_eq!(legacy.version.as_deref(), Some("0.9.0"));
+        assert_eq!(legacy.source_path.as_deref(), Some("/home/user/.tool-versions"));
+
+        // Single-object per-tool shape is accepted too.
+        let single = r#"{"uv":{"version":"0.5.0","install_path":"/opt/mise/uv/0.5.0"}}"#;
+        let tools = parse_mise_ls_json(single).unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].version.as_deref(), Some("0.5.0"));
+
+        assert!(parse_mise_ls_json("not json").is_err());
+        assert!(parse_mise_ls_json("[]").is_err());
+    }
+
+    #[test]
+    fn builds_mise_apps_with_uninstall_command() {
+        let fixture = include_str!("../../tests/fixtures/mise_ls.json");
+        let tools = parse_mise_ls_json(fixture).unwrap();
+        let apps = build_mise_apps(&tools);
+        let node = apps.iter().find(|app| app.id == "node").unwrap();
+        assert_eq!(node.uid, "mise:node");
+        assert_eq!(node.name, "node");
+        assert_eq!(node.version.as_deref(), Some("24.21.0"));
+        assert_eq!(node.app_type, AppType::Cli);
+        assert_eq!(node.origin_detail.as_deref(), Some("mise (global)"));
+        assert_eq!(
+            node.uninstall_cmd,
+            vec!["mise", "uninstall", "--all", "node"]
+        );
+    }
+
+    #[test]
+    fn mise_provider_scans_global_list_and_falls_back_to_all_installed() {
+        let fixture = include_str!("../../tests/fixtures/mise_ls.json").to_string();
+        let fixture_for_handler = fixture.clone();
+        let (provider, calls) = mise_provider(move |argv| {
+            assert_eq!(
+                argv,
+                vec!["mise", "ls", "--global", "--installed", "--json"]
+            );
+            Ok(brew_out(argv, true, &fixture_for_handler))
+        });
+        let apps = provider.scan().unwrap();
+        assert_eq!(apps.len(), 3);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        // Primary command fails -> fallback to all installed versions.
+        let fixture_for_handler = fixture.clone();
+        let (provider, calls) = mise_provider(move |argv| {
+            if argv.iter().any(|arg| arg == "--global") {
+                Ok(brew_out(argv, false, ""))
+            } else {
+                Ok(brew_out(argv, true, &fixture_for_handler))
+            }
+        });
+        let apps = provider.scan().unwrap();
+        assert_eq!(apps.len(), 3);
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[1], vec!["mise", "ls", "--installed", "--json"]);
+
+        // Both fail -> error instead of an empty inventory.
+        let (provider, _) = mise_provider(|argv| Ok(brew_out(argv, false, "")));
+        assert!(provider.scan().is_err());
+    }
+
+    #[test]
+    fn parses_mise_outdated_json() {
+        let fixture = include_str!("../../tests/fixtures/mise_outdated.json");
+        let updates = parse_mise_outdated_json(fixture).unwrap();
+        let node = updates.get("node").expect("node update");
+        assert_eq!(node.current_version, "24.21.0");
+        assert_eq!(node.available_version, "24.22.0");
+        assert_eq!(node.update_cmd, vec!["mise", "upgrade", "node"]);
+        let ruff = updates.get("ruff").expect("ruff update");
+        assert_eq!(ruff.current_version, "0.6.0");
+        assert_eq!(ruff.available_version, "0.7.1");
+        assert_eq!(ruff.update_cmd, vec!["mise", "upgrade", "ruff"]);
+        // Tools whose current version equals latest are skipped.
+        assert!(!updates.contains_key("python"));
+        assert_eq!(updates.len(), 2);
+        assert!(parse_mise_outdated_json("not json").is_err());
+        assert!(parse_mise_outdated_json("[]").is_err());
+    }
+
+    #[test]
+    fn mise_provider_checks_updates_via_outdated_json() {
+        let fixture = include_str!("../../tests/fixtures/mise_outdated.json").to_string();
+        let (provider, calls) = mise_provider(move |argv| {
+            assert_eq!(argv, vec!["mise", "outdated", "--global", "--json"]);
+            Ok(brew_out(argv, true, &fixture))
+        });
+        let updates = provider.check_updates().unwrap();
+        assert_eq!(updates.len(), 2);
+        assert_eq!(
+            updates["node"].update_cmd,
+            vec!["mise", "upgrade", "node"]
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1);
+
+        // Older mise releases reject `--global` on `outdated`; fall back to
+        // the unscoped list instead of surfacing a provider error.
+        let fixture = include_str!("../../tests/fixtures/mise_outdated.json").to_string();
+        let (provider, calls) = mise_provider(move |argv| {
+            if argv.iter().any(|arg| arg == "--global") {
+                Ok(brew_out(argv, false, ""))
+            } else {
+                Ok(brew_out(argv, true, &fixture))
+            }
+        });
+        let updates = provider.check_updates().unwrap();
+        assert_eq!(updates.len(), 2);
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[1], vec!["mise", "outdated", "--json"]);
+    }
 }

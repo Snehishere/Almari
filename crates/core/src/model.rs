@@ -115,12 +115,13 @@ pub enum SourceKind {
     Pipx,
     Npm,
     Homebrew,
+    Mise,
     LocalBin,
     DesktopOnly,
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 16] = [
+    pub const ALL: [SourceKind; 17] = [
         SourceKind::Dnf,
         SourceKind::Apt,
         SourceKind::Pacman,
@@ -135,6 +136,7 @@ impl SourceKind {
         SourceKind::Pipx,
         SourceKind::Npm,
         SourceKind::Homebrew,
+        SourceKind::Mise,
         SourceKind::LocalBin,
         SourceKind::DesktopOnly,
     ];
@@ -156,6 +158,7 @@ impl SourceKind {
             SourceKind::Pipx => "pipx",
             SourceKind::Npm => "npm",
             SourceKind::Homebrew => "homebrew",
+            SourceKind::Mise => "mise",
             SourceKind::LocalBin => "localbin",
             SourceKind::DesktopOnly => "desktoponly",
         }
@@ -178,6 +181,7 @@ impl SourceKind {
             SourceKind::Pipx => "pipx",
             SourceKind::Npm => "npm",
             SourceKind::Homebrew => "Homebrew",
+            SourceKind::Mise => "mise",
             SourceKind::LocalBin => "Local bin",
             SourceKind::DesktopOnly => "Desktop entry",
         }
@@ -202,6 +206,7 @@ impl SourceKind {
             SourceKind::Pipx => SourceTone::Green,
             SourceKind::Npm => SourceTone::Red,
             SourceKind::Homebrew => SourceTone::Yellow,
+            SourceKind::Mise => SourceTone::Purple,
             SourceKind::LocalBin => SourceTone::Gray,
             SourceKind::DesktopOnly => SourceTone::Gray,
         }
@@ -228,6 +233,7 @@ impl SourceKind {
                 | SourceKind::Pipx
                 | SourceKind::Npm
                 | SourceKind::Homebrew
+                | SourceKind::Mise
         )
     }
 
@@ -278,12 +284,13 @@ impl FromStr for SourceKind {
             "pipx" | "python" => Ok(SourceKind::Pipx),
             "npm" | "node" | "nodejs" => Ok(SourceKind::Npm),
             "homebrew" | "brew" => Ok(SourceKind::Homebrew),
+            "mise" | "miseenplace" | "rtx" => Ok(SourceKind::Mise),
             "localbin" | "local" | "locallyinstalled" => Ok(SourceKind::LocalBin),
             "desktoponly" | "desktop" | "xdg" | "xdgdesktop" | "desktopentry" => {
                 Ok(SourceKind::DesktopOnly)
             }
             other => Err(format!(
-                "unknown source '{other}' (expected dnf, apt, pacman, zypper, apk, nix, flatpak, snap, appimage, distrobox, cargo, pipx, npm, homebrew, localbin or desktoponly)"
+                "unknown source '{other}' (expected dnf, apt, pacman, zypper, apk, nix, flatpak, snap, appimage, distrobox, cargo, pipx, npm, homebrew, mise, localbin or desktoponly)"
             )),
         }
     }
@@ -639,7 +646,11 @@ impl InstalledApp {
     pub fn is_userspace(&self) -> bool {
         match self.primary_source() {
             SourceKind::Flatpak => self.flatpak_scope_args().iter().any(|a| a == "--user"),
-            SourceKind::Homebrew | SourceKind::Cargo | SourceKind::Pipx | SourceKind::Npm => true,
+            SourceKind::Homebrew
+            | SourceKind::Cargo
+            | SourceKind::Pipx
+            | SourceKind::Npm
+            | SourceKind::Mise => true,
             SourceKind::Distrobox | SourceKind::AppImage | SourceKind::LocalBin => true,
             _ => false,
         }
@@ -856,6 +867,8 @@ mod tests {
             assert_eq!(serde_json::to_value(source).unwrap(), source.as_str());
         }
         assert_eq!("brew".parse::<SourceKind>().unwrap(), SourceKind::Homebrew);
+        assert_eq!("mise".parse::<SourceKind>().unwrap(), SourceKind::Mise);
+        assert_eq!("mise-en-place".parse::<SourceKind>().unwrap(), SourceKind::Mise);
         assert_eq!("local-bin".parse::<SourceKind>().unwrap(), SourceKind::LocalBin);
         assert!("nonsense".parse::<SourceKind>().is_err());
     }

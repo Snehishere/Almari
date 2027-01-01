@@ -47,10 +47,10 @@ workflow installs a pinned nFPM release binary and uses `nfpm.yaml` to package
 the staged binaries, then publishes a `SHA256SUMS` asset covering every tarball,
 `.deb` and `.rpm` (used by the built-in self-updater to verify downloads).
 
-The `v0.2.0` checksums are pinned in `aur/PKGBUILD` (both release tarballs,
-from the release `SHA256SUMS` asset) and `homebrew/almari.rb` (the `v0.2.0` tag
-source archive). When releasing a new version, update those checksums from the
-new release assets and archive.
+The `v0.3.0` checksum entries in `aur/PKGBUILD` (both release tarballs, from
+the release `SHA256SUMS` asset) and `homebrew/almari.rb` (the `v0.3.0` tag
+source archive) are `SKIP` placeholders until the release is published. Update
+them with the digests from the new release assets and archive.
 
 ## Arch Linux AUR — `aur/PKGBUILD`
 
@@ -64,8 +64,8 @@ makepkg -si
 
 Submit the `PKGBUILD` to AUR as `almari-bin`. It depends on `gtk4>=4.12`,
 `libadwaita>=1.5`, `glibc` and `gcc-libs`, and installs the binaries, desktop
-entry, AppStream metadata, icon and license. `flatpak`, `snapd`, `distrobox`
-and `nix` are optional dependencies for their respective providers.
+entry, AppStream metadata, icon and license. `flatpak`, `snapd`, `distrobox`,
+`nix` and `mise` are optional dependencies for their respective providers.
 
 ## Fedora / RHEL COPR — `rpm/almari.spec`
 
@@ -116,8 +116,8 @@ Used by the release workflow after staging binaries into `dist/stage/`:
 ```bash
 mkdir -p dist/stage
 cp target/release/almari target/release/almari-tui target/release/almari-gui dist/stage/
-NFPM_ARCH=amd64 NFPM_VERSION=0.2.0 nfpm package -f packaging/nfpm.yaml -p deb -t almari_0.2.0_amd64.deb
-NFPM_ARCH=amd64 NFPM_VERSION=0.2.0 nfpm package -f packaging/nfpm.yaml -p rpm -t almari-0.2.0-1.x86_64.rpm
+NFPM_ARCH=amd64 NFPM_VERSION=0.3.0 nfpm package -f packaging/nfpm.yaml -p deb -t almari_0.3.0_amd64.deb
+NFPM_ARCH=amd64 NFPM_VERSION=0.3.0 nfpm package -f packaging/nfpm.yaml -p rpm -t almari-0.3.0-1.x86_64.rpm
 ```
 
 `NFPM_ARCH` is `amd64` or `arm64`. Package dependencies are declared per
@@ -140,8 +140,8 @@ host access is required. Until then, the one-line `install.sh`, COPR, AUR,
 
 A source-build formula template:
 
-- The `sha256` pins the `v0.2.0` tag source archive; update it whenever the
-  URL/version changes.
+- The `sha256` placeholder must be replaced with the `v0.3.0` tag source archive
+  digest once the tag is pushed.
 - Homebrew builds are offline; vendor the Cargo crates (or add generated
   resource blocks) before submitting to a tap.
 - Installs the binaries, `almari.desktop`, AppStream metadata and `almari.svg`.

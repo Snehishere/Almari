@@ -115,6 +115,29 @@ fn npm_outdated_fixture() {
 }
 
 #[test]
+fn mise_outdated_fixture() {
+    let updates =
+        dev_cli::parse_mise_outdated_json(include_str!("fixtures/mise_outdated.json")).unwrap();
+    assert_eq!(updates.len(), 2);
+    let node = updates.get("node").unwrap();
+    assert_eq!(node.current_version, "24.21.0");
+    assert_eq!(node.available_version, "24.22.0");
+    assert_eq!(node.update_cmd, vec!["mise", "upgrade", "node"]);
+    assert!(updates.contains_key("ruff"));
+    assert!(!updates.contains_key("python"));
+}
+
+#[test]
+fn mise_ls_fixture_prefers_active_version() {
+    let tools =
+        dev_cli::parse_mise_ls_json(include_str!("fixtures/mise_ls.json")).unwrap();
+    assert_eq!(tools.len(), 3);
+    let node = tools.iter().find(|tool| tool.name == "node").unwrap();
+    assert_eq!(node.version.as_deref(), Some("24.21.0"));
+    assert_eq!(node.versions, vec!["22.11.0", "24.21.0"]);
+}
+
+#[test]
 fn cargo_install_update_fixture() {
     let updates = dev_cli::parse_cargo_install_update_list(include_str!(
         "fixtures/cargo_install_update_list.txt"

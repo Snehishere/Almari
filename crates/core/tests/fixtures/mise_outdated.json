@@ -1,0 +1,28 @@
+{
+  "node": {
+    "name": "node",
+    "requested": "24",
+    "current": "24.21.0",
+    "bump": null,
+    "latest": "24.22.0",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/user/.config/mise/config.toml"
+    }
+  },
+  "python": {
+    "name": "python",
+    "requested": "3.12",
+    "current": "3.12.7",
+    "latest": "3.12.7",
+    "source": {
+      "type": "mise.toml",
+      "path": "/home/user/.config/mise/config.toml"
+    }
+  },
+  "ruff": {
+    "requested": "0.6",
+    "current": "0.6.0",
+    "latest": "0.7.1"
+  }
+}

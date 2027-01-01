@@ -26,8 +26,8 @@ Suggests: distrobox, snapd
 Description: Inventory and safely uninstall applications from every Linux package source
  Almari builds a complete, deduplicated inventory of installed applications:
  native package managers (DNF, APT, Pacman, Zypper, APK), Flatpak, Snap,
- Distrobox, AppImages, developer toolchains (Cargo, pipx, npm, Homebrew),
- local binaries and .desktop-only entries.
+ Distrobox, AppImages, developer toolchains (Cargo, pipx, npm, Homebrew,
+ mise), local binaries and .desktop-only entries.
  .
  It ships a GNOME (GTK 4 + libadwaita) app, a terminal UI and a CLI, all
  sharing one safety-first uninstall flow with dry-run previews and typed

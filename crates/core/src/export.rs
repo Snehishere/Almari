@@ -202,6 +202,7 @@ fn install_argv_for(source: SourceKind, apps: &[&InstalledApp]) -> Option<Vec<St
         SourceKind::Pipx => vec!["pipx".into(), "install".into()],
         SourceKind::Npm => vec!["npm".into(), "install".into(), "-g".into()],
         SourceKind::Homebrew => vec!["brew".into(), "install".into()],
+        SourceKind::Mise => vec!["mise".into(), "install".into()],
         SourceKind::Nix => vec![
             "nix".into(),
             "profile".into(),
@@ -375,6 +376,7 @@ mod tests {
                 .with_version("47.0")
                 .with_origin("flathub (system)"),
             InstalledApp::new(SourceKind::Cargo, "ripgrep", "ripgrep").with_version("14.1.0"),
+            InstalledApp::new(SourceKind::Mise, "node", "node").with_version("24.21.0"),
             InstalledApp::new(SourceKind::AppImage, "Demo.AppImage", "Demo")
                 .with_exec_path("/home/u/Applications/Demo.AppImage"),
             InstalledApp::new(SourceKind::Dnf, "weird, \"quoted\"", "Weird, \"Name\""),
@@ -430,6 +432,7 @@ mod tests {
         assert!(md.contains("## DNF"));
         assert!(md.contains("## Flatpak"));
         assert!(md.contains("## Cargo"));
+        assert!(md.contains("## mise"));
         assert!(md.contains("## AppImage"));
         assert!(md.contains("| Name | ID | Version | Type | Size | Installed |"));
         assert!(md.contains("Pipe\\|Name"));
@@ -450,6 +453,7 @@ mod tests {
         assert!(script.contains("flatpak install -y --user flathub org.mozilla.firefox"));
         assert!(script.contains("flatpak install -y --system flathub org.gnome.Files"));
         assert!(script.contains("cargo install ripgrep"));
+        assert!(script.contains("mise install node"));
         assert!(script.contains("# AppImage: Demo"));
         assert!(!script.contains("Fonts")); // is_other packages are skipped
         assert!(!script.contains("fonts-demo"));

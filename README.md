@@ -21,7 +21,7 @@
 <p align="center">
   A native GNOME app, a terminal dashboard, and a CLI — one Rust engine that discovers,
   deduplicates, keeps up to date, and safely uninstalls software from
-  <strong>16 package sources</strong>.
+  <strong>17 package sources</strong>.
 </p>
 
 ---
@@ -96,21 +96,21 @@ After installation, open your app launcher and search for **Almari**, or run
 > Fedora 40+, current Arch and openSUSE). The CLI, TUI, and core engine have no GTK
 > dependency.
 
-### Native packages — v0.2.0 downloads
+### Native packages — v0.3.0 downloads
 
-Prebuilt **v0.2.0** packages for every supported distribution and architecture are
-attached to the [v0.2.0 release](https://github.com/Snehishere/Almari/releases/tag/v0.2.0)
-(release notes: [`CHANGELOG.md`](CHANGELOG.md#020---2026-12-31)):
+Prebuilt **v0.3.0** packages for every supported distribution and architecture are
+attached to the [v0.3.0 release](https://github.com/Snehishere/Almari/releases/tag/v0.3.0)
+(release notes: [`CHANGELOG.md`](CHANGELOG.md#030---2027-01-01)):
 
 | Distribution | Architecture | Download | Install |
 | --- | --- | --- | --- |
-| **Debian / Ubuntu / Mint / Pop!_OS** | x86_64 | [`almari_0.2.0_amd64.deb`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari_0.2.0_amd64.deb) | `sudo apt install ./almari_0.2.0_amd64.deb` |
-| **Debian / Ubuntu / Mint / Pop!_OS** | arm64 | [`almari_0.2.0_arm64.deb`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari_0.2.0_arm64.deb) | `sudo apt install ./almari_0.2.0_arm64.deb` |
-| **Fedora / RHEL / Rocky / AlmaLinux** | x86_64 | [`almari-0.2.0-1.x86_64.rpm`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari-0.2.0-1.x86_64.rpm) | `sudo dnf install ./almari-0.2.0-1.x86_64.rpm` |
-| **Fedora / RHEL / Rocky / AlmaLinux** | aarch64 | [`almari-0.2.0-1.aarch64.rpm`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari-0.2.0-1.aarch64.rpm) | `sudo dnf install ./almari-0.2.0-1.aarch64.rpm` |
-| **Generic Linux archive** (glibc 2.39+) | x86_64 | [`almari-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari-x86_64-unknown-linux-gnu.tar.gz) | `tar -xzf almari-x86_64-unknown-linux-gnu.tar.gz` then run `./almari-gui`, `./almari-tui` or `./almari` |
-| **Generic Linux archive** (glibc 2.39+) | aarch64 | [`almari-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/almari-aarch64-unknown-linux-gnu.tar.gz) | `tar -xzf almari-aarch64-unknown-linux-gnu.tar.gz` then run `./almari-gui`, `./almari-tui` or `./almari` |
-| **Checksums** | all | [`SHA256SUMS`](https://github.com/Snehishere/Almari/releases/download/v0.2.0/SHA256SUMS) | `sha256sum -c SHA256SUMS` |
+| **Debian / Ubuntu / Mint / Pop!_OS** | x86_64 | [`almari_0.3.0_amd64.deb`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari_0.3.0_amd64.deb) | `sudo apt install ./almari_0.3.0_amd64.deb` |
+| **Debian / Ubuntu / Mint / Pop!_OS** | arm64 | [`almari_0.3.0_arm64.deb`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari_0.3.0_arm64.deb) | `sudo apt install ./almari_0.3.0_arm64.deb` |
+| **Fedora / RHEL / Rocky / AlmaLinux** | x86_64 | [`almari-0.3.0-1.x86_64.rpm`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-0.3.0-1.x86_64.rpm) | `sudo dnf install ./almari-0.3.0-1.x86_64.rpm` |
+| **Fedora / RHEL / Rocky / AlmaLinux** | aarch64 | [`almari-0.3.0-1.aarch64.rpm`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-0.3.0-1.aarch64.rpm) | `sudo dnf install ./almari-0.3.0-1.aarch64.rpm` |
+| **Generic Linux archive** (glibc 2.39+) | x86_64 | [`almari-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-x86_64-unknown-linux-gnu.tar.gz) | `tar -xzf almari-x86_64-unknown-linux-gnu.tar.gz` then run `./almari-gui`, `./almari-tui` or `./almari` |
+| **Generic Linux archive** (glibc 2.39+) | aarch64 | [`almari-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/almari-aarch64-unknown-linux-gnu.tar.gz) | `tar -xzf almari-aarch64-unknown-linux-gnu.tar.gz` then run `./almari-gui`, `./almari-tui` or `./almari` |
+| **Checksums** | all | [`SHA256SUMS`](https://github.com/Snehishere/Almari/releases/download/v0.3.0/SHA256SUMS) | `sha256sum -c SHA256SUMS` |
 
 The `.deb` and `.rpm` packages install `almari`, `almari-tui`, `almari-gui`, the
 desktop entry, icon and AppStream metadata system-wide. The generic archives
@@ -120,10 +120,10 @@ installs everything under `$XDG_BIN_HOME` / `$XDG_DATA_HOME`. The GUI binary nee
 GTK 4.12+ and libadwaita 1.5+ on the host; the CLI, TUI and core engine have no
 GTK dependency. Binaries are built on Ubuntu 24.04, so they require glibc 2.39+.
 
-Distribution-specific options for v0.2.0:
+Distribution-specific options for v0.3.0:
 
 - **Arch Linux / Manjaro / EndeavourOS** — AUR `almari-bin` (`packaging/aur/PKGBUILD`
-  installs the v0.2.0 release archives), or use the generic archive above.
+  installs the v0.3.0 release archives), or use the generic archive above.
 - **Fedora / RHEL** — COPR repository: `sudo dnf copr enable snehishere/almari && sudo dnf install almari`,
   or install the RPM above directly.
 - **openSUSE Tumbleweed / Leap, Alpine, NixOS and other distributions** — use the
@@ -153,7 +153,7 @@ curl -fsSL https://raw.githubusercontent.com/Snehishere/Almari/main/uninstall.sh
 ## Frontends
 
 Almari is a Rust workspace that discovers installed GUI and CLI applications across
-16 package sources, merges duplicates into a single canonical list, and ships three
+17 package sources, merges duplicates into a single canonical list, and ships three
 frontends over the same core engine:
 
 | Binary | Interface | Description |
@@ -164,17 +164,17 @@ frontends over the same core engine:
 
 ## Highlights
 
-- **16 providers**: DNF (RPM), APT (DEB), Pacman, Zypper, APK, Nix, Flatpak, Snap,
-  AppImage, Distrobox, Cargo, pipx, npm, Homebrew, `~/.local/bin`, and standalone
-  XDG `.desktop` entries.
+- **17 providers**: DNF (RPM), APT (DEB), Pacman, Zypper, APK, Nix, Flatpak, Snap,
+  AppImage, Distrobox, Cargo, pipx, npm, Homebrew, mise, `~/.local/bin`, and
+  standalone XDG `.desktop` entries.
 - **Parallel, timeout-bounded discovery** (`rayon`): every subprocess has a strict
   timeout, so a locked package database or hung network mount never freezes a scan.
 - **4-stage deduplication**: Flatpak/Snap desktop-entry merge → native executable
   ownership lookup → normalized-name fallback → GUI/CLI/Other classification. Each
   application appears once, wearing all of its sources (e.g. `Flatpak + Desktop entry`).
 - **One canonical model**: `InstalledApp`, `AppType { Gui, Cli, Hybrid, Container }`,
-  `SourceKind` (16 variants), `UninstallPlan`, `UninstallResult`, `UpdateInfo`.
-- **Update aware**: read-only update checks for 12 providers, per-app and grouped
+  `SourceKind` (17 variants), `UninstallPlan`, `UninstallResult`, `UpdateInfo`.
+- **Update aware**: read-only update checks for 13 providers, per-app and grouped
   *Update All* commands, pinning to skip apps, and opt-in background auto-updates.
   Arch Linux batch updates always run a full `pacman -Syu` — never a partial upgrade.
 - **Self-updater**: detects how Almari was installed, verifies the SHA-256 checksum
@@ -195,7 +195,7 @@ frontends over the same core engine:
 - **Built-in onboarding**: a 4-step Quick Guide, embedded offline release notes
   (`almari changelog`, What's New dialogs), and orphaned `.desktop`/broken
   `~/.local/bin` symlink detection with Trash-based cleanup.
-- **Fixture-tested parsers**: 181 core unit tests, 10 provider-parser integration
+- **Fixture-tested parsers**: 186 core unit tests, 12 provider-parser integration
   tests, 5 CLI tests and 23 TUI tests (including `TestBackend` render checks across
   wide, compact and tiny terminals, column alignment, wide Unicode text, modal
   scrolling, multi-row footers, sidebar overflow hints, mouse clicks/wheel and
@@ -235,7 +235,7 @@ almari/
 │   │   │   ├── changelog.rs    # embedded release notes for What's New
 │   │   │   ├── guide.rs        # built-in 4-step Quick Guide
 │   │   │   └── providers/      # one module per ecosystem + registry
-│   │   └── tests/              # provider update-parser tests + 31 synthetic fixtures
+│   │   └── tests/              # provider update-parser tests + 33 synthetic fixtures
 │   ├── cli/src/main.rs         # `almari`
 │   ├── tui/src/main.rs         # `almari-tui`
 │   └── gui/
@@ -278,6 +278,7 @@ runs on any Linux distribution.
 | pipx | `pipx` | pipx virtual environments | `pipx uninstall <venv>` | — |
 | npm | `npm` | Global npm packages | `npm uninstall -g <name>` | — |
 | Homebrew | `homebrew` | Homebrew on Linux | `brew uninstall <name>` | — |
+| mise | `mise` | mise global toolchains (formerly rtx) | `mise uninstall --all <name>` | — |
 | Local bin | `localbin` | `~/.local/bin` executables | `gio trash <path>` (falls back to `rm --` with a warning) | — |
 | Desktop entry | `desktoponly` | Standalone `~/.local/share/applications/*.desktop` entries not owned by another source | — (no owning package) | — |
 
@@ -313,6 +314,10 @@ Provider-specific discovery notes:
 - **Homebrew** discovers explicitly installed top-level formulae via
   `brew leaves --installed-on-request` and joins versions from `brew list --versions`,
   falling back to `--formula` and then plain `--versions` on older Homebrew releases.
+- **mise** reads globally configured tools from `mise ls --global --installed --json`
+  (falling back to `mise ls --installed --json` on older releases), skips records
+  marked `installed: false`, prefers the active version when several versions are
+  installed, and uninstalls the whole tool with `mise uninstall --all <name>`.
 - **Distrobox** exported CLI wrappers live in a `distrobox:cli:<file>` UID
   namespace so an exported wrapper named like its container never collides with
   the container record.
@@ -353,6 +358,7 @@ an upgradable view (Nix, AppImage, `~/.local/bin`, desktop entries) are skipped.
 | pipx | `pipx list --json` + PyPI metadata | `pipx upgrade <venv>` |
 | npm | `npm outdated --json` (global) | `npm update -g <name>` |
 | Homebrew | `brew outdated --json` | `brew upgrade <name>` |
+| mise | `mise outdated --global --json` | `mise upgrade <name>` |
 | Distrobox | per-container package check | `distrobox upgrade <container>` |
 
 **Update All** groups apps by provider into one command per group (e.g. a single
@@ -595,7 +601,7 @@ commands so `pkexec` password prompts work normally.
 A native GNOME (Adwaita) application; dark and light styles follow the system theme.
 
 - **First run & upgrades**: a 4-card Welcome / Quick Guide `AdwDialog` on first
-  launch, a one-time "What's New in Almari v0.2.0" dialog after upgrading, and a
+  launch, a one-time "What's New in Almari v0.3.0" dialog after upgrading, and a
   dismissible top banner when a newer Almari release is available (with
   *Update Almari* for user-space installs or *View Command* otherwise).
 - **Header bar**: sidebar toggle, window title or search entry, **Check Updates**
@@ -658,10 +664,10 @@ A native GNOME (Adwaita) application; dark and light styles follow the system th
 cargo test --workspace
 ```
 
-- `crates/core` — 181 unit tests plus 10 integration tests in
-  `crates/core/tests/update_parsers.rs`: every provider parser against 31 synthetic
+- `crates/core` — 186 unit tests plus 12 integration tests in
+  `crates/core/tests/update_parsers.rs`: every provider parser against 33 synthetic
   fixtures in `crates/core/tests/fixtures/`, per-provider update-check parsers
-  (dnf, apt, pacman, zypper, apk, flatpak, snap, cargo install-update, npm, Homebrew),
+  (dnf, apt, pacman, zypper, apk, flatpak, snap, cargo install-update, npm, Homebrew, mise),
   scope-aware Flatpak commands, provider fallbacks (zypper/pacman dry-run, Flatpak
   columns, Homebrew leaves, desktop overrides), the 4-stage dedupe pipeline with
   partial ownership data, protected-package detection, dry-run planning, uninstall
@@ -671,9 +677,9 @@ cargo test --workspace
   self-update version comparison/SHA-256 verification/install-method detection,
   broken `.desktop`/symlink detection, and cache snapshots with provider reports.
 - `crates/cli`: 5 tests covering argument parsing (global flags, uninstall options,
-  v0.2.0 subcommands and flags), filter building and sort validation.
+  v0.3.0 subcommands and flags), filter building and sort validation.
 - `crates/tui`: 23 tests covering the Updates/Pinned/Broken chip filters, sort
-  cycling, v0.2.0 detail metadata/update rendering, update-plan lines with the Arch
+  cycling, v0.3.0 detail metadata/update rendering, update-plan lines with the Arch
   partial-upgrade warning, data-path selection, sidebar source filtering and
   filter/source cycling, primary-provider-only cells and GUI-matched source colors,
   `TestBackend` render checks across wide (200×50/140×40), compact (80×24/60×20)
@@ -710,7 +716,7 @@ CI runs the same workspace build and test suite on every push and pull request; 
   `trash-put`/`gio trash` (falling back to `rm --` with a permanent-deletion
   warning).
 - **No dry-run** exists for Flatpak, Snap, Nix, Distrobox, AppImage, Cargo, pipx, npm,
-  Homebrew, Local bin and Desktop entry removals; the preview shows the exact argv
+  Homebrew, mise, Local bin and Desktop entry removals; the preview shows the exact argv
   and a warning instead.
 - **`Other / System` packages** (`is_other`) are hidden by default to keep the main
   list clean; use `--all` (CLI) or the *Other / System* filter (TUI/GUI) to see them.
@@ -720,7 +726,7 @@ CI runs the same workspace build and test suite on every push and pull request; 
   versions; the GUI's shortcut dialog is built from Adwaita 1.5 widgets so no
   newer libadwaita is needed.
 - **Update checks and updates** are available for DNF, APT, Pacman, Zypper, APK,
-  Flatpak, Snap, Cargo, pipx, npm, Homebrew and Distrobox. Nix, AppImage,
+  Flatpak, Snap, Cargo, pipx, npm, Homebrew, mise and Distrobox. Nix, AppImage,
   `~/.local/bin` and standalone desktop entries have no updater view, so they are
   reported without an update badge. Every check is read-only and timeout-bounded;
   a provider whose tool or network is unavailable simply contributes no updates
@@ -734,9 +740,9 @@ CI runs the same workspace build and test suite on every push and pull request; 
   user data/config directories, only when explicitly enabled, and prefers moving
   them to the XDG Trash (`trash-put`/`gio trash`); a permanent `rm` fallback is
   used only when no trash tool exists and is called out in the result.
-- **Packaging manifests**: the `v0.2.0` AUR checksums and Homebrew source archive
-  `sha256` are pinned to the published release assets/tag. Refresh them when
-  releasing a new version. Offline builds (Homebrew/Flatpak) still need vendored
+- **Packaging manifests**: the `v0.3.0` AUR checksums and Homebrew source archive
+  `sha256` are `SKIP` placeholders until the v0.3.0 release is published. Replace
+  them with the digests from the release `SHA256SUMS` asset and tag archive. Offline builds (Homebrew/Flatpak) still need vendored
   Cargo crates where noted in [`packaging/README.md`](packaging/README.md).
   The Fedora COPR spec builds with
   `cargo build --locked`, so the COPR build environment needs access to the

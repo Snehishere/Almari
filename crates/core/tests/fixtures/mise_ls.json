@@ -1,0 +1,55 @@
+{
+  "node": [
+    {
+      "version": "22.11.0",
+      "requested_version": "22",
+      "install_path": "/home/user/.local/share/mise/installs/node/22.11.0",
+      "installed": true,
+      "active": false,
+      "source": {
+        "type": "mise.toml",
+        "path": "/home/user/.config/mise/config.toml"
+      }
+    },
+    {
+      "version": "24.21.0",
+      "requested_version": "24",
+      "install_path": "/home/user/.local/share/mise/installs/node/24.21.0",
+      "installed": true,
+      "active": true,
+      "source": {
+        "type": "mise.toml",
+        "path": "/home/user/.config/mise/config.toml"
+      }
+    }
+  ],
+  "python": [
+    {
+      "version": "3.12.7",
+      "requested_version": "3.12",
+      "install_path": "/home/user/.local/share/mise/installs/python/3.12.7",
+      "installed": true,
+      "active": true,
+      "source": {
+        "type": "mise.toml",
+        "path": "/home/user/.config/mise/config.toml"
+      }
+    }
+  ],
+  "missing-tool": [
+    {
+      "version": "1.0.0",
+      "requested_version": "1",
+      "install_path": "/home/user/.local/share/mise/installs/missing-tool/1.0.0",
+      "installed": false,
+      "active": false
+    }
+  ],
+  "legacy": [
+    {
+      "version": "0.9.0",
+      "install_path": "/home/user/.local/share/mise/installs/legacy/0.9.0",
+      "source": "/home/user/.tool-versions"
+    }
+  ]
+}

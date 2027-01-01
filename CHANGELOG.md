@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+The mise, AppImage and TUI redesign release: Almari adds a new developer-tool
+provider, broader AppImage discovery, and a rebuilt terminal dashboard that
+shares the GUI's source colors.
+
+### Added
+
+- **mise provider (Issue #9)**: discovers globally configured tools from
+  `mise ls --global --installed --json` (falling back to
+  `mise ls --installed --json`), skips records marked `installed: false`, prefers
+  the active version when several versions are installed, and removes a tool with
+  `mise uninstall --all <name>`. Update checks use `mise outdated --global --json`,
+  single updates run `mise upgrade <name>` (with a `--dry-run` preview), Update All
+  groups tools into `mise upgrade`, and reinstall scripts emit `mise install <id>`.
+  The selector accepts `mise`, `mise-en-place` and `rtx`, and `dev` includes mise.
+- **AppImage detection (Issue #8)**: scans `~/AppImages` (Gear Lever default),
+  `~/Applications` (AppImageLauncher), `~/.local/share/appimages`, `~/.local/bin`
+  and top-level `~/Downloads`, plus custom `appimage_dirs` from `config.toml`
+  (leading `~/` expanded). Extension matching is case-insensitive
+  (`.AppImage`/`.appimage`), symlinks resolving to regular files are followed
+  safely, and `.desktop` entries whose `Exec=`/`TryExec=` launches an existing
+  `.AppImage` (quoted paths, spaces and `env VAR=val` wrappers handled) are
+  attributed to the **AppImage** provider, deduplicated by canonical path while
+  preserving display name, description, icon and desktop launcher, and enriched
+  with the AppImage binary's file size. Entries pointing at a missing AppImage
+  stay flagged as broken/orphaned desktop entries.
+- **Redesigned TUI (Superfile-inspired)**: three-pane layout with rounded
+  panels (filters sidebar with categories + sources and counts, application list
+  with colored source/version columns, update indicators and sizes, inspector),
+  a top bar with version, active filter, counts and updates pill, an
+  always-visible search bar, a context-aware keycap footer, centered rounded
+  modals, and a responsive narrow mode (<100 cols) that collapses the inspector
+  into an `Enter`-toggled scrollable Details modal. Navigation stays natural
+  (`↑↓` always moves the list, `Tab`/`←→` cycle filters and sources with
+  immediate filtering); the sidebar shows a `▼ more` hint when it overflows, the
+  Inspector scrolls (wheel / Details modal keys), and mouse click + wheel support
+  selects rows and scrolls panes.
+- **TUI polish**: source colors derive from the shared `SourceKind::tone()`
+  mapping used by the GUI, list rows show only the primary provider label while
+  the Details modal notes merged sources, wide Unicode text is measured correctly,
+  modals scroll and footers wrap in narrow terminals, and 23 TUI regression tests
+  cover the layout across terminal sizes.
+- **GUI refinements**: more compact sizing across buttons, rows, cards and
+  dialogs; explicit **Copy Uninstall Command** and **Copy Update Command** quick
+  actions instead of a single ambiguous copy button; escaped `&` in the
+  “User data & config” section title.
+
+### Changed
+
+- `SourceKind::tone()` is the single source of truth for source colors; mise uses
+  the purple tone shared with Nix, and the TUI palette mirrors the GUI's Adwaita
+  dark colors.
+- Developer-toolchain descriptions and docs now include mise (17 providers,
+  13 update-aware providers).
+- Dependency refresh: sha2 0.11 (with digest hex formatting fixed), plus updated
+  GitHub Actions used by the build and release workflows.
+
+### Testing
+
+- 186 core unit tests, 12 provider-parser integration tests over 33 synthetic
+  fixtures, 5 CLI tests and 23 TUI tests (including render checks across wide,
+  compact and tiny terminals, modal scrolling, footers, overflow hints, mouse
+  input and scrolling); the workspace builds with zero warnings.
+
 ## [0.2.0] - 2026-12-31
 
 The updates, maintenance and onboarding release: Almari now knows which apps have
@@ -76,36 +141,6 @@ history, and can update itself.
   tutorial, update-check timestamps).
 - **Live snapshot cache schema `v3`** with update metadata; cache files from older
   versions are ignored gracefully.
-- **AppImage detection (Issue #8)**: scans `~/AppImages` (Gear Lever default),
-  `~/Applications` (AppImageLauncher), `~/.local/share/appimages`, `~/.local/bin`
-  and top-level `~/Downloads`, plus custom `appimage_dirs` from `config.toml`
-  (leading `~/` expanded). Extension matching is case-insensitive
-  (`.AppImage`/`.appimage`), symlinks resolving to regular files are followed
-  safely, and `.desktop` entries whose `Exec=`/`TryExec=` launches an existing
-  `.AppImage` (quoted paths, spaces and `env VAR=val` wrappers handled) are
-  attributed to the **AppImage** provider, deduplicated by canonical path while
-  preserving display name, description, icon and desktop launcher, and enriched
-  with the AppImage binary's file size. Entries pointing at a missing AppImage
-  stay flagged as broken/orphaned desktop entries.
-- **Redesigned TUI (Superfile-inspired)**: three-pane layout with rounded
-  panels (filters sidebar with categories + sources and counts, application list
-  with colored source/version columns, update indicators and sizes, inspector),
-  a top bar with version, active filter, counts and updates pill, an
-  always-visible search bar, a context-aware keycap footer, centered rounded
-  modals, and a responsive narrow mode (<100 cols) that collapses the inspector
-  into an `Enter`-toggled scrollable Details modal. Navigation stays natural
-  like the previous release (`↑↓` always moves the list, `Tab`/`←→` cycle
-  filters and sources with immediate filtering); the sidebar shows a `▼ more`
-  hint when it overflows, the Inspector scrolls (wheel / Details modal keys),
-  and mouse click + wheel support selects rows and scrolls panes. Source
-  colors and the Adwaita dark palette now come from the same shared
-  `SourceKind::tone()` mapping as the GUI (updates use the GUI's orange badge
-  color), so sources and statuses look identical in both apps.
-- **GUI refinements**: more compact sizing across buttons, rows, cards and
-  dialogs; explicit **Copy Uninstall Command** and **Copy Update Command** quick
-  actions instead of a single ambiguous copy button; escaped `&` in the
-  “User data & config” section title.
-
 ### Changed
 
 - Cache schema bumped from `v2` to `v3` to carry update metadata.
@@ -128,10 +163,8 @@ history, and can update itself.
 
 ### Testing
 
-- 181 core unit tests, 10 provider-parser integration tests over 10 new synthetic
-  fixtures, 5 CLI tests and 23 TUI tests (including render checks across wide,
-  compact and tiny terminals, modal scrolling, footers, overflow hints, mouse
-  input and scrolling); the workspace builds with zero warnings.
+- 173 core unit tests, 10 provider-parser integration tests over 10 new synthetic
+  fixtures, 5 CLI tests and 5 TUI tests; the workspace builds with zero warnings.
 
 ## [0.1.0] - 2026-12-28
 
@@ -170,6 +203,7 @@ First public release of Almari.
 - Elevated execution is scoped to the single system uninstall command; protected
   components require typing the exact package ID before removal.
 
-[Unreleased]: https://github.com/Snehishere/Almari/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Snehishere/Almari/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Snehishere/Almari/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Snehishere/Almari/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Snehishere/Almari/releases/tag/v0.1.0

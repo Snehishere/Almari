@@ -138,6 +138,12 @@ pub fn update_spec_for(source: SourceKind, id: &str, scope_args: &[String]) -> O
             requires_elevation: false,
             is_userspace: true,
         }),
+        SourceKind::Mise => Some(UpdateSpec {
+            argv: bare("mise", &["upgrade"]),
+            dry_run_argv: Some(bare("mise", &["upgrade", "--dry-run"])),
+            requires_elevation: false,
+            is_userspace: true,
+        }),
         SourceKind::Distrobox => Some(UpdateSpec {
             argv: distrobox_update_argv(&id),
             dry_run_argv: None,
@@ -825,6 +831,24 @@ pub fn build_update_all_plan(apps: &[InstalledApp], pinned_uids: &[String]) -> U
                     warnings: Vec::new(),
                 });
             }
+            SourceKind::Mise => {
+                let argv = if has_pinned {
+                    bare_argv("mise", &["upgrade"], &ids)
+                } else {
+                    bare_argv("mise", &["upgrade"], &[])
+                };
+                plan.groups.push(UpdateGroup {
+                    source,
+                    container: None,
+                    app_uids: uids,
+                    app_names: names,
+                    argv,
+                    dry_run_argv: None,
+                    requires_elevation: false,
+                    is_userspace: true,
+                    warnings: Vec::new(),
+                });
+            }
             SourceKind::Distrobox => {
                 let mut containers: Vec<String> = Vec::new();
                 for app in candidates {
@@ -1219,6 +1243,14 @@ mod tests {
             update_spec_for(SourceKind::Npm, "typescript", &[]).unwrap().argv,
             vec!["npm", "update", "-g", "typescript"]
         );
+        let mise = update_spec_for(SourceKind::Mise, "node", &[]).unwrap();
+        assert_eq!(mise.argv, vec!["mise", "upgrade", "node"]);
+        assert_eq!(
+            mise.dry_run_argv.unwrap(),
+            vec!["mise", "upgrade", "--dry-run", "node"]
+        );
+        assert!(!mise.requires_elevation);
+        assert!(mise.is_userspace);
         assert_eq!(
             update_spec_for(SourceKind::Distrobox, "dev-box", &[]).unwrap().argv,
             vec!["distrobox", "upgrade", "dev-box"]
@@ -1339,12 +1371,15 @@ mod tests {
             with_update(InstalledApp::new(SourceKind::Homebrew, "ripgrep", "ripgrep"), "15"),
             with_update(InstalledApp::new(SourceKind::Cargo, "fd-find", "fd"), "10"),
             with_update(InstalledApp::new(SourceKind::Npm, "typescript", "tsc"), "6"),
+            with_update(InstalledApp::new(SourceKind::Mise, "node", "node"), "24.22.0"),
+            with_update(InstalledApp::new(SourceKind::Mise, "python", "python"), "3.12.8"),
             with_update(InstalledApp::new(SourceKind::Snap, "firefox", "Firefox"), "128"),
         ];
         let pinned = vec![
             "flatpak:org.mozilla.firefox@user".to_string(),
             "homebrew:bat".to_string(),
             "cargo:fd-find".to_string(),
+            "mise:node".to_string(),
             "snap:firefox".to_string(),
         ];
         let plan = build_update_all_plan(&apps, &pinned);
@@ -1370,8 +1405,12 @@ mod tests {
         // Npm: no pins → batch form.
         let npm = plan.groups.iter().find(|g| g.source == SourceKind::Npm).unwrap();
         assert_eq!(npm.argv, vec!["npm", "update", "-g"]);
+        // Mise pinned → explicit list of the remaining update candidates.
+        let mise = plan.groups.iter().find(|g| g.source == SourceKind::Mise).unwrap();
+        assert_eq!(mise.argv, vec!["mise", "upgrade", "python"]);
+        assert!(mise.is_userspace);
         // All pinned update candidates are reported as skipped.
-        assert_eq!(plan.skipped_pinned.len(), 4);
+        assert_eq!(plan.skipped_pinned.len(), 5);
     }
 
     #[test]

@@ -168,6 +168,7 @@ pub fn all_providers_with_runner(runner: Arc<dyn CommandRunner>) -> Vec<Provider
         entry!(SourceKind::Pipx, dev_cli::PipxProvider),
         entry!(SourceKind::Npm, dev_cli::NpmProvider),
         entry!(SourceKind::Homebrew, dev_cli::HomebrewProvider),
+        entry!(SourceKind::Mise, dev_cli::MiseProvider),
         entry!(SourceKind::LocalBin, local_bin::LocalBinProvider),
     ]
 }

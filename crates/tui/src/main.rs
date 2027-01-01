@@ -2679,7 +2679,7 @@ fn draw_list(
                 Style::default().fg(DIM),
             )),
             Line::from(Span::styled(
-                " AppImage, Distrobox, Cargo, pipx, npm, Homebrew and ~/.local/bin.",
+                " AppImage, Distrobox, Cargo, pipx, npm, Homebrew, mise and ~/.local/bin.",
                 Style::default().fg(DIM),
             )),
         ];
@@ -4483,7 +4483,7 @@ mod tests {
     fn renders_wide_layout_140x40_with_three_panes() {
         let mut state = test_state();
         let text = render_to_text(&mut state, 140, 40);
-        assert!(text.contains("Almari v0.2.0"), "top bar missing version");
+        assert!(text.contains("Almari v0.3.0"), "top bar missing version");
         assert!(text.contains("Filters"), "sidebar missing");
         assert!(text.contains("Applications"), "list missing");
         assert!(text.contains("Inspector"), "inspector missing");
@@ -4506,7 +4506,7 @@ mod tests {
         let mut state = test_state();
         state.terminal_width = 80;
         let text = render_to_text(&mut state, 80, 24);
-        assert!(text.contains("Almari v0.2.0"));
+        assert!(text.contains("Almari v0.3.0"));
         assert!(text.contains("Applications"));
         assert!(!text.contains("Inspector"), "inspector collapses below 100 cols");
         assert!(text.contains("Search applications"), "search bar always visible");
@@ -4589,7 +4589,7 @@ mod tests {
         assert_eq!(filtered.len(), 1);
         assert_eq!(state.apps[filtered[0]].name, "Demo Portable");
         let text = render_to_text(&mut state, 140, 40);
-        assert!(text.contains("Almari v0.2.0  · AppImage") || text.contains("· AppImage"),
+        assert!(text.contains("Almari v0.3.0  · AppImage") || text.contains("· AppImage"),
             "top bar should show the source filter:\n{text}");
 
         // Arrows always move the list, even right after filtering.
@@ -5089,6 +5089,10 @@ mod tests {
             source_color(SourceKind::Zypper)
         );
         assert_eq!(source_color(SourceKind::Npm), source_color(SourceKind::Apt));
+        assert_eq!(
+            source_color(SourceKind::Mise),
+            source_color(SourceKind::Nix)
+        );
         assert_eq!(
             source_color(SourceKind::LocalBin),
             source_color(SourceKind::DesktopOnly)

@@ -37,7 +37,7 @@ use std::time::Duration;
     name = "almari",
     version,
     about = "Almari — inventory of installed Linux applications across package managers, Flatpak, Snap, Distrobox, AppImages and developer toolchains",
-    long_about = "Almari discovers user-facing applications from native package managers (DNF, APT, Pacman, Zypper, APK, Nix), universal formats (Flatpak, Snap, AppImage), Distrobox containers, developer toolchains (Cargo, pipx, npm, Homebrew) and ~/.local/bin. Desktop entries are merged into their owning package so each application appears once.\n\nRun without a subcommand to list applications."
+    long_about = "Almari discovers user-facing applications from native package managers (DNF, APT, Pacman, Zypper, APK, Nix), universal formats (Flatpak, Snap, AppImage), Distrobox containers, developer toolchains (Cargo, pipx, npm, Homebrew, mise) and ~/.local/bin. Desktop entries are merged into their owning package so each application appears once.\n\nRun without a subcommand to list applications."
 )]
 struct Cli {
     /// Output machine-readable JSON instead of human-readable text.

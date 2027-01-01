@@ -8,7 +8,7 @@
       Almari builds a complete inventory of the applications installed on a Linux
       system — from the native package manager (DNF, APT, Pacman, Zypper, APK),
       through Flatpak, Snap, Distrobox and AppImages, to developer toolchains
-      such as Cargo, pipx, npm and Homebrew, plus anything living in
+      such as Cargo, pipx, npm, Homebrew and mise, plus anything living in
       ~/.local/bin or registered only by a .desktop entry.
     </p>
     <p>
@@ -42,6 +42,18 @@
   </provides>
   <launchable type="desktop-id">almari.desktop</launchable>
   <releases>
+    <release version="0.3.0" date="2027-01-01">
+      <description>
+        <p>mise support, AppImage detection, a redesigned TUI and unified source colors.</p>
+        <ul>
+          <li>New mise provider for globally configured tools with uninstall, updates and reinstall scripts</li>
+          <li>AppImage detection for Gear Lever, AppImageLauncher, Downloads, custom directories and .desktop Exec entries</li>
+          <li>Redesigned TUI with rounded three-pane layout, responsive narrow Details modal, top bar updates pill and always-visible search</li>
+          <li>TUI polish: GUI-matched colors, primary-provider labels, wide Unicode width handling, scrollable modals and wrapped footers</li>
+          <li>GUI refinements: compact controls and separate Copy Uninstall/Update Command actions</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-31">
       <description>
         <p>Updates, pinning, snapshots, smarter cleanup and a built-in guide.</p>
