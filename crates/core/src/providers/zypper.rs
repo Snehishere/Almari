@@ -6,7 +6,7 @@
 //! `--type package` filter already excludes patterns and products.
 
 use super::{run, run_checked, run_update_check, AppSource, ProviderError};
-use crate::exec::{argv, find_in_path, CommandRunner, SystemRunner};
+use crate::exec::{argv, CommandRunner, SystemRunner};
 use crate::model::{AppType, InstalledApp, SourceKind, UpdateInfo};
 use crate::update::make_update_info;
 use std::collections::{HashMap, HashSet};
@@ -61,34 +61,31 @@ impl AppSource for ZypperProvider {
         // openSUSE systems are RPM based; enrich versions and summaries from
         // the local RPM database in one tolerant batched call.
         let mut rpm_meta: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
-        if find_in_path("rpm").is_some() {
-            let mut args: Vec<String> = vec![
-                "-q".to_string(),
-                "--qf".to_string(),
-                "%{name}\t%{version}\t%{summary}\n".to_string(),
-            ];
-            args.extend(rows.iter().map(|row| row.name.clone()));
-            let mut full = vec!["rpm".to_string()];
-            full.extend(args);
-            if let Ok(out) = run(self.runner.as_ref(), "rpm", &full) {
-                for line in out.stdout.lines() {
-                    let fields: Vec<&str> = line.splitn(3, '\t').collect();
-                    let Some(name) = fields.first().map(|s| s.trim()).filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    let version = fields
-                        .get(1)
-                        .map(|s| s.trim())
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    let summary = fields
-                        .get(2)
-                        .map(|s| s.trim())
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    rpm_meta.insert(name.to_string(), (version, summary));
-                }
+        let mut args: Vec<String> = vec![
+            "-q".to_string(),
+            "--qf".to_string(),
+            "%{name}\t%{version}\t%{summary}\n".to_string(),
+        ];
+        args.extend(rows.iter().map(|row| row.name.clone()));
+        let mut full = vec!["rpm".to_string()];
+        full.extend(args);
+        if let Ok(out) = run(self.runner.as_ref(), "rpm", &full) {
+            for line in out.stdout.lines() {
+                let fields: Vec<&str> = line.splitn(3, '\t').collect();
+                let Some(name) = fields.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let version = fields
+                    .get(1)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let summary = fields
+                    .get(2)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                rpm_meta.insert(name.to_string(), (version, summary));
             }
         }
 
