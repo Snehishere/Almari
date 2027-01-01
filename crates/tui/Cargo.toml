@@ -14,3 +14,4 @@ path = "src/main.rs"
 [dependencies]
 almari-core = { path = "../core" }
 ratatui.workspace = true
+unicode-width.workspace = true

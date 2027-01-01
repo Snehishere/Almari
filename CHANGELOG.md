@@ -129,9 +129,9 @@ history, and can update itself.
 ### Testing
 
 - 181 core unit tests, 10 provider-parser integration tests over 10 new synthetic
-  fixtures, 5 CLI tests and 12 TUI tests (including render smoke tests at 140×40
-  and 80×24, overflow hints, mouse input and scrolling); the workspace builds with
-  zero warnings.
+  fixtures, 5 CLI tests and 23 TUI tests (including render checks across wide,
+  compact and tiny terminals, modal scrolling, footers, overflow hints, mouse
+  input and scrolling); the workspace builds with zero warnings.
 
 ## [0.1.0] - 2026-12-28
 

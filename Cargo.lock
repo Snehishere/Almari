@@ -65,6 +65,7 @@ version = "0.2.0"
 dependencies = [
  "almari-core",
  "ratatui",
+ "unicode-width",
 ]
 
 [[package]]

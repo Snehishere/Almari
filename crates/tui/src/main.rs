@@ -48,6 +48,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use std::io::{self, Write};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -341,6 +342,8 @@ struct AppState {
     click_sidebar_rows: Vec<Option<usize>>,
     click_list_rows: Vec<Option<usize>>,
     modal: Modal,
+    modal_scroll: usize,
+    modal_max_scroll: usize,
     status: Option<Status>,
     tick: usize,
     tx: Sender<BgMsg>,
@@ -396,6 +399,8 @@ impl AppState {
             } else {
                 Modal::None
             },
+            modal_scroll: 0,
+            modal_max_scroll: 0,
             status,
             tick: 0,
             tx,
@@ -548,6 +553,19 @@ impl AppState {
         let max = self.inspector_max_scroll as isize;
         let next = (self.inspector_scroll as isize + delta).clamp(0, max);
         self.inspector_scroll = next as usize;
+    }
+
+    /// Replace the open modal and reset its scroll position to the top.
+    fn open_modal(&mut self, modal: Modal) {
+        self.modal = modal;
+        self.modal_scroll = 0;
+        self.modal_max_scroll = 0;
+    }
+
+    fn scroll_modal(&mut self, delta: isize) {
+        let max = self.modal_max_scroll as isize;
+        let next = (self.modal_scroll as isize + delta).clamp(0, max);
+        self.modal_scroll = next as usize;
     }
 
     fn selected_app(&self, filtered: &[usize]) -> Option<&InstalledApp> {
@@ -708,7 +726,7 @@ fn spawn_self_update_check(state: &mut AppState) {
 
 fn spawn_plan(state: &mut AppState, app: InstalledApp) {
     let uid = app.uid.clone();
-    state.modal = Modal::Planning { app: app.clone() };
+    state.open_modal(Modal::Planning { app: app.clone() });
     let tx = state.tx.clone();
     thread::spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -815,22 +833,22 @@ fn handle_messages(state: &mut AppState) {
                 };
                 match result {
                     Ok(plan) => {
-                        state.modal = Modal::Preview {
+                        state.open_modal(Modal::Preview {
                             app,
                             plan,
                             typed: String::new(),
                             error: None,
                             purge_data: false,
-                        };
+                        });
                     }
                     Err(message) => {
-                        state.modal = Modal::Message {
+                        state.open_modal(Modal::Message {
                             title: "Dry-run failed".to_string(),
                             body: format!(
                                 "Could not build an uninstall preview for {} ({}):\n\n{}",
                                 app.name, app.id, message
                             ),
-                        };
+                        });
                     }
                 }
             }
@@ -1078,7 +1096,7 @@ fn handle_mouse(state: &mut AppState, mouse: MouseEvent) {
                 -1
             };
             if state.inspect_open {
-                state.scroll_inspector(delta * 3);
+                state.scroll_modal(delta * 3);
             } else if state.pane_areas.inspector.contains(position) {
                 state.scroll_inspector(delta * 3);
             } else if state.pane_areas.sidebar.contains(position) {
@@ -1110,9 +1128,51 @@ fn handle_mouse(state: &mut AppState, mouse: MouseEvent) {
     }
 }
 
+/// Handle scroll keys for scrollable modal bodies. Returns `true` when the key
+/// was a scroll action. `allow_vi` is disabled for modals that accept typed
+/// text (such as the protected uninstall confirmation).
+fn modal_scroll_key(state: &mut AppState, key: KeyEvent, allow_vi: bool) -> bool {
+    match key.code {
+        KeyCode::Up => state.scroll_modal(-1),
+        KeyCode::Down => state.scroll_modal(1),
+        KeyCode::Char('k') if allow_vi => state.scroll_modal(-1),
+        KeyCode::Char('j') if allow_vi => state.scroll_modal(1),
+        KeyCode::PageUp => state.scroll_modal(-10),
+        KeyCode::PageDown => state.scroll_modal(10),
+        KeyCode::Home => state.modal_scroll = 0,
+        KeyCode::Char('g') if allow_vi => state.modal_scroll = 0,
+        KeyCode::End => state.modal_scroll = state.modal_max_scroll,
+        KeyCode::Char('G') if allow_vi => state.modal_scroll = state.modal_max_scroll,
+        _ => return false,
+    }
+    true
+}
+
+/// True for keys that only scroll a modal body. Kept separate so the Preview
+/// handler can consume scroll keys before it moves its fields out for typing.
+fn is_scroll_key(key: KeyEvent) -> bool {
+    matches!(
+        key.code,
+        KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::Home
+            | KeyCode::End
+    )
+}
+
 fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
     let is_quit = key.code == KeyCode::Char('c') && is_ctrl(&key);
     let modal = std::mem::replace(&mut state.modal, Modal::None);
+
+    if matches!(&modal, Modal::Preview { .. }) && is_scroll_key(key) {
+        // Protected previews accept typed confirmation, so only the dedicated
+        // navigation keys scroll here (never j/k/g/G).
+        state.modal = modal;
+        modal_scroll_key(state, key, false);
+        return None;
+    }
 
     match modal {
         Modal::None => {
@@ -1124,9 +1184,12 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
         Modal::Message { .. } => {
             if is_quit || matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
                 // Dismiss the message.
+                state.modal_scroll = 0;
+                state.modal_max_scroll = 0;
             } else {
-                // Keep it open; nothing else to do.
+                // Keep it open; arrow/Page keys scroll long content (e.g. Help).
                 state.modal = modal;
+                modal_scroll_key(state, key, true);
             }
             None
         }
@@ -1143,16 +1206,17 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                             "Quick guide completed — reopen anytime with ?",
                         ));
                     } else {
-                        state.modal = Modal::Guide { index: index + 1 };
+                        state.open_modal(Modal::Guide { index: index + 1 });
                     }
                 }
                 KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => {
-                    state.modal = Modal::Guide {
+                    state.open_modal(Modal::Guide {
                         index: index.saturating_sub(1),
-                    };
+                    });
                 }
                 _ => {
                     state.modal = modal;
+                    modal_scroll_key(state, key, true);
                 }
             }
             None
@@ -1262,6 +1326,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                 return Some(Action::Update(plan));
             }
             state.modal = Modal::UpdateConfirm { plan };
+            modal_scroll_key(state, key, true);
             None
         }
         Modal::UpdateAll { plan } => {
@@ -1277,6 +1342,7 @@ fn handle_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                 return Some(Action::UpdateAll { plan, auto: false });
             }
             state.modal = Modal::UpdateAll { plan };
+            modal_scroll_key(state, key, true);
             None
         }
     }
@@ -1378,12 +1444,12 @@ fn copy_selected_command(state: &mut AppState) {
             )));
         }
         Err(_) => {
-            state.modal = Modal::Message {
+            state.open_modal(Modal::Message {
                 title: "Copy command".to_string(),
                 body: format!(
                     "No clipboard tool (wl-copy, xclip or xsel) was available.\n\nCopy this command manually:\n\n  {text}"
                 ),
-            };
+            });
         }
     }
 }
@@ -1405,10 +1471,10 @@ fn open_whats_new(state: &mut AppState) {
             }
         }
     }
-    state.modal = Modal::Message {
+    state.open_modal(Modal::Message {
         title: whats_new_title(current_version()),
         body,
-    };
+    });
 }
 
 fn open_diff(state: &mut AppState) {
@@ -1424,7 +1490,7 @@ fn open_diff(state: &mut AppState) {
             "No snapshots saved yet.\n\nPress S to save a snapshot of the current inventory, then press D again to compare.".to_string()
         }
     };
-    state.modal = Modal::Message { title, body };
+    state.open_modal(Modal::Message { title, body });
 }
 
 /// Pick the first existing user data/config path for `app`.
@@ -1558,21 +1624,17 @@ fn save_current_snapshot(state: &mut AppState) {
 }
 
 fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
-    // The narrow-terminal inspector overlay is modal-like.
+    // The Details overlay is modal-like and keeps its own scroll position.
     if state.inspect_open {
         match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('i') => {
                 state.inspect_open = false;
+                state.modal_scroll = 0;
+                state.modal_max_scroll = 0;
             }
-            KeyCode::Down | KeyCode::Char('j') => state.scroll_inspector(1),
-            KeyCode::Up | KeyCode::Char('k') => state.scroll_inspector(-1),
-            KeyCode::PageDown => state.scroll_inspector(10),
-            KeyCode::PageUp => state.scroll_inspector(-10),
-            KeyCode::Home | KeyCode::Char('g') => state.inspector_scroll = 0,
-            KeyCode::End | KeyCode::Char('G') => {
-                state.inspector_scroll = state.inspector_max_scroll;
+            _ => {
+                modal_scroll_key(state, key, true);
             }
-            _ => {}
         }
         return None;
     }
@@ -1635,7 +1697,8 @@ fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
         }
         KeyCode::Enter => {
             state.inspect_open = true;
-            state.inspector_scroll = 0;
+            state.modal_scroll = 0;
+            state.modal_max_scroll = 0;
         }
         KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => state.cycle_sidebar(1),
         KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => state.cycle_sidebar(-1),
@@ -1657,7 +1720,7 @@ fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
             if let Some(app) = state.selected_app(&filtered).cloned() {
                 let plan = build_update_plan(&app, &state.config);
                 if plan.can_update {
-                    state.modal = Modal::UpdateConfirm { plan };
+                    state.open_modal(Modal::UpdateConfirm { plan });
                 } else {
                     state.status = Some(Status::warn(
                         plan.blocked_reason
@@ -1675,7 +1738,7 @@ fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
                     "No updates are available — press R to check again"
                 }));
             } else {
-                state.modal = Modal::UpdateAll { plan };
+                state.open_modal(Modal::UpdateAll { plan });
             }
         }
         KeyCode::Char('p') => {
@@ -1705,13 +1768,13 @@ fn handle_main_key(state: &mut AppState, key: KeyEvent) -> Option<Action> {
             state.status = Some(Status::info("Refreshing inventory…"));
         }
         KeyCode::Char('?') => {
-            state.modal = Modal::Guide { index: 0 };
+            state.open_modal(Modal::Guide { index: 0 });
         }
         KeyCode::F(1) => {
-            state.modal = Modal::Message {
+            state.open_modal(Modal::Message {
                 title: "Almari — Help & shortcuts".to_string(),
                 body: HELP_TEXT.to_string(),
-            };
+            });
         }
         KeyCode::Char('e') => jump_to_chip(state, Chip::Updates),
         KeyCode::Char('P') => jump_to_chip(state, Chip::Pinned),
@@ -1841,6 +1904,8 @@ fn draw(frame: &mut Frame, state: &mut AppState) {
     let wide = state.is_wide();
 
     let status_height = if state.status.is_some() { 1 } else { 0 };
+    let footer_rows = footer_rows(state, area.width as usize);
+    let footer_height = (footer_rows.len() as u16).max(1);
     let [top_area, search_area, banner_area, body_area, status_area, footer_area] =
         Layout::vertical([
             Constraint::Length(1),
@@ -1848,10 +1913,9 @@ fn draw(frame: &mut Frame, state: &mut AppState) {
             Constraint::Length(if banner.is_some() { 1 } else { 0 }),
             Constraint::Min(5),
             Constraint::Length(status_height),
-            Constraint::Length(1),
+            Constraint::Length(footer_height),
         ])
         .areas(area);
-
     draw_top_bar(frame, top_area, state);
     draw_search_bar(frame, search_area, state);
     if let Some(text) = &banner {
@@ -1884,16 +1948,34 @@ fn draw(frame: &mut Frame, state: &mut AppState) {
     if let Some(status) = &state.status {
         draw_status(frame, status_area, status);
     }
-    draw_footer(frame, footer_area, state);
+
+    // Timed transitions (e.g. closing the guide while scanning) can leave
+    // stale pane cells around an overlay; blank the pane body whenever a modal
+    // is open so the dialog sits on a clean backdrop with no text peeking in.
+    let modal_active = state.inspect_open || !matches!(state.modal, Modal::None);
+    if modal_active {
+        frame.render_widget(Clear, body_area);
+    }
 
     if state.inspect_open {
         draw_inspector_modal(frame, body_area, state, &filtered);
     }
 
+    // Modals center inside the pane body so the top bar, search bar, status
+    // line and keycap footer always stay intact and legible.
+    let mut modal_scroll = state.modal_scroll;
+    let mut modal_max_scroll = state.modal_max_scroll;
     match &state.modal {
         Modal::None => {}
-        Modal::Message { title, body } => draw_message(frame, area, title, body),
-        Modal::Planning { app } => draw_planning(frame, area, app, state.tick),
+        Modal::Message { title, body } => draw_message(
+            frame,
+            body_area,
+            title,
+            body,
+            &mut modal_scroll,
+            &mut modal_max_scroll,
+        ),
+        Modal::Planning { app } => draw_planning(frame, body_area, app, state.tick),
         Modal::Preview {
             app,
             plan,
@@ -1902,17 +1984,40 @@ fn draw(frame: &mut Frame, state: &mut AppState) {
             purge_data,
         } => draw_preview(
             frame,
-            area,
+            body_area,
             app,
             plan,
             typed,
             error.as_deref(),
             *purge_data,
+            &mut modal_scroll,
+            &mut modal_max_scroll,
         ),
-        Modal::UpdateConfirm { plan } => draw_update_confirm(frame, area, plan),
-        Modal::UpdateAll { plan } => draw_update_all(frame, area, plan),
-        Modal::Guide { index } => draw_guide(frame, area, *index),
+        Modal::UpdateConfirm { plan } => draw_update_confirm(
+            frame,
+            body_area,
+            plan,
+            &mut modal_scroll,
+            &mut modal_max_scroll,
+        ),
+        Modal::UpdateAll { plan } => draw_update_all(
+            frame,
+            body_area,
+            plan,
+            &mut modal_scroll,
+            &mut modal_max_scroll,
+        ),
+        Modal::Guide { index } => draw_guide(
+            frame,
+            body_area,
+            *index,
+            &mut modal_scroll,
+            &mut modal_max_scroll,
+        ),
     }
+    state.modal_scroll = modal_scroll.min(modal_max_scroll);
+    state.modal_max_scroll = modal_max_scroll;
+    draw_footer(frame, footer_area, &footer_rows);
 }
 
 /// Rounded panel with a title and focus-aware accent border. The focused pane
@@ -1944,39 +2049,48 @@ fn draw_top_bar(frame: &mut Frame, area: Rect, state: &AppState) {
         None => state.chip.label().to_string(),
     };
 
-    let mut left: Vec<Span> = vec![
-        Span::styled(
+    let spans_width = |spans: &[Span]| -> usize {
+        spans
+            .iter()
+            .map(|span| text_width(span.content.as_ref()))
+            .sum()
+    };
+    let build_left = |include_version: bool, filter: &str| -> Vec<Span<'static>> {
+        let mut spans = vec![Span::styled(
             " Almari ",
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("v{} ", current_version()),
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" · ", Style::default().fg(DIM)),
-        Span::styled(
-            filter_summary,
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-    ];
-    let left_width: usize = left.iter().map(|span| span.content.chars().count()).sum();
-    let width = area.width as usize;
-
-    // Right side, from most to least important; optional scan detail is
-    // dropped first on narrow terminals so the updates pill always fits.
-    let build_right = |with_details: bool| -> Vec<Span<'static>> {
-        let mut right: Vec<Span> = Vec::new();
-        if state.loading || state.meta.is_none() {
-            right.push(Span::styled(
-                format!("{} ", spinner(state.tick)),
-                Style::default().fg(ACCENT),
+        )];
+        if include_version {
+            spans.push(Span::styled(
+                format!("v{} ", current_version()),
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
             ));
         }
-        right.push(Span::styled(
-            format!("{}/{} apps ", filtered.len(), total),
-            Style::default().fg(DIM),
+        spans.push(Span::styled(" · ", Style::default().fg(DIM)));
+        spans.push(Span::styled(
+            filter.to_string(),
+            Style::default().add_modifier(Modifier::BOLD),
         ));
-        if with_details {
+        spans
+    };
+
+    // Right side tiers, from most to least detail. The updates/checking pill is
+    // always kept when anything fits so it never silently disappears.
+    let build_right = |tier: u8| -> Vec<Span<'static>> {
+        let mut right: Vec<Span> = Vec::new();
+        if tier <= 1 {
+            if state.loading || state.meta.is_none() {
+                right.push(Span::styled(
+                    format!("{} ", spinner(state.tick)),
+                    Style::default().fg(ACCENT),
+                ));
+            }
+            right.push(Span::styled(
+                format!("{}/{} apps ", filtered.len(), total),
+                Style::default().fg(DIM),
+            ));
+        }
+        if tier == 0 {
             if let Some(meta) = &state.meta {
                 right.push(Span::styled(
                     format!(
@@ -1988,7 +2102,9 @@ fn draw_top_bar(frame: &mut Frame, area: Rect, state: &AppState) {
                 ));
             }
         }
-        right.push(Span::styled("· ", Style::default().fg(DIM)));
+        if tier <= 1 {
+            right.push(Span::styled("· ", Style::default().fg(DIM)));
+        }
         if updates > 0 {
             right.push(Span::styled(
                 format!(
@@ -2009,21 +2125,27 @@ fn draw_top_bar(frame: &mut Frame, area: Rect, state: &AppState) {
         right
     };
 
-    let right_width = |spans: &[Span]| -> usize {
-        spans.iter().map(|span| span.content.chars().count()).sum()
-    };
-
-    let full = build_right(true);
-    let compact = build_right(false);
-    let mut right = if left_width + right_width(&full) < width {
-        full
-    } else if left_width + right_width(&compact) < width {
-        compact
-    } else {
-        Vec::new()
-    };
+    let width = area.width as usize;
+    let mut chosen: Option<(Vec<Span<'static>>, Vec<Span<'static>>)> = None;
+    'search: for include_version in [true, false] {
+        let left = build_left(include_version, &filter_summary);
+        let left_width = spans_width(&left);
+        for tier in [0u8, 1, 2] {
+            let right = build_right(tier);
+            if left_width + spans_width(&right) <= width {
+                chosen = Some((left, right));
+                break 'search;
+            }
+        }
+    }
+    let (mut left, mut right) = chosen.unwrap_or_else(|| {
+        (
+            build_left(true, &filter_summary),
+            Vec::new(),
+        )
+    });
     if !right.is_empty() {
-        let used = left_width + right_width(&right);
+        let used = spans_width(&left) + spans_width(&right);
         let pad = width.saturating_sub(used);
         left.push(Span::raw(" ".repeat(pad)));
         left.append(&mut right);
@@ -2042,6 +2164,7 @@ fn draw_search_bar(frame: &mut Frame, area: Rect, state: &mut AppState) {
     frame.render_widget(block, area);
 
     let query = state.search.as_str();
+    let text_avail = (inner.width as usize).saturating_sub(4);
     let mut spans: Vec<Span> = vec![
         Span::styled(
             " / ",
@@ -2053,58 +2176,105 @@ fn draw_search_bar(frame: &mut Frame, area: Rect, state: &mut AppState) {
         Span::raw(" "),
     ];
     if query.is_empty() && !focused {
-        spans.push(Span::styled(
+        const PLACEHOLDERS: [&str; 5] = [
             "Search applications by name, source, description…   press / to filter",
-            Style::default().fg(DIM),
-        ));
+            "Search by name, source, description…   press / to filter",
+            "Search applications…   press / to filter",
+            "Search applications…",
+            "Search…",
+        ];
+        let placeholder = PLACEHOLDERS
+            .iter()
+            .find(|candidate| text_width(candidate) <= text_avail)
+            .map(|candidate| (*candidate).to_string())
+            .unwrap_or_else(|| truncate_chars("Search…", text_avail));
+        spans.push(Span::styled(placeholder, Style::default().fg(DIM)));
     } else if query.is_empty() {
-        spans.push(Span::styled(
-            "Type to filter applications…",
-            Style::default().fg(DIM),
-        ));
+        let placeholder = truncate_chars("Type to filter applications…", text_avail);
+        spans.push(Span::styled(placeholder, Style::default().fg(DIM)));
     } else {
+        // While editing long queries, show the tail so the cursor stays visible.
+        let shown = if text_avail == 0 {
+            String::new()
+        } else {
+            let query_w = text_width(query);
+            if query_w <= text_avail {
+                query.to_string()
+            } else {
+                let skip = query_w - text_avail;
+                let mut used = 0;
+                query
+                    .chars()
+                    .filter(|ch| {
+                        let w = ch.width().unwrap_or(0);
+                        if used < skip {
+                            used += w;
+                            false
+                        } else {
+                            true
+                        }
+                    })
+                    .collect()
+            }
+        };
         spans.push(Span::styled(
-            query.to_string(),
+            shown,
             Style::default().add_modifier(Modifier::BOLD),
         ));
     }
+    let query_w = text_width(query);
     if focused {
         spans.push(Span::styled(
             "▏",
             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
         ));
-        spans.push(Span::styled(
-            "   Enter apply · Esc done · Ctrl+U clear",
-            Style::default().fg(DIM),
-        ));
+        let hint = "   Enter apply · Esc done · Ctrl+U clear";
+        if query_w + 1 + text_width(hint) <= text_avail {
+            spans.push(Span::styled(hint, Style::default().fg(DIM)));
+        }
     } else if !query.is_empty() {
-        spans.push(Span::styled(
-            "   Esc clear · / edit",
-            Style::default().fg(DIM),
-        ));
+        let hint = "   Esc clear · / edit";
+        if query_w + text_width(hint) <= text_avail {
+            spans.push(Span::styled(hint, Style::default().fg(DIM)));
+        }
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
-    if focused {
-        let x = inner.x + 4 + query.chars().count() as u16;
-        if x < inner.x + inner.width {
-            frame.set_cursor_position((x, inner.y));
-        }
+    if focused && inner.width > 0 {
+        let cursor_offset = query_w.min(text_avail.saturating_sub(1)) as u16;
+        let x = (inner.x + 4 + cursor_offset).min(inner.x + inner.width - 1);
+        frame.set_cursor_position((x, inner.y));
     }
 }
 
 fn draw_banner(frame: &mut Frame, area: Rect, text: &str) {
-    let line = Line::from(vec![
+    let width = area.width as usize;
+    let prefix = " ▸ ";
+    let suffix = "   Esc dismiss · W What's New";
+    let prefix_width = text_width(prefix);
+    let suffix_width = text_width(suffix);
+    // Keep the dismiss hint visible when there is room; truncate the banner
+    // message with an ellipsis so it never clips mid-word at the edge.
+    let show_suffix = width >= prefix_width + suffix_width + 8;
+    let text_avail = if show_suffix {
+        width.saturating_sub(prefix_width + suffix_width + 1)
+    } else {
+        width.saturating_sub(prefix_width + 1)
+    };
+    let message = truncate_chars(&clean_inline(text), text_avail);
+    let mut spans = vec![
         Span::styled(
-            " ▸ ",
+            prefix,
             Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" {text}"),
+            format!(" {message}"),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        Span::styled("   Esc dismiss · W What's New", Style::default().fg(DIM)),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+    ];
+    if show_suffix {
+        spans.push(Span::styled(suffix, Style::default().fg(DIM)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_sidebar(frame: &mut Frame, area: Rect, state: &mut AppState) {
@@ -2218,15 +2388,24 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 } else {
                     Style::default().fg(DIM)
                 };
-                let label_width = 2 + label.chars().count();
-                let count_width = count_text.chars().count();
-                let pad = width.saturating_sub(label_width + count_width + 1).max(1);
+                let count_width = text_width(&count_text);
+                let trailing = usize::from(width >= 8);
+                // " ● " (3) + label + gap (>=1) + count + trailing space.
+                let label_max = width.saturating_sub(3 + 1 + count_width + trailing);
+                let label = truncate_chars(&label, label_max);
+                let used = 3 + text_width(&label) + count_width + trailing;
+                let pad = width.saturating_sub(used).max(1);
+                let fill_style = if selected {
+                    base
+                } else {
+                    Style::default()
+                };
                 lines.push(Line::from(vec![
                     Span::styled(" ● ", dot_style),
                     Span::styled(label, label_style),
-                    Span::raw(" ".repeat(pad)),
+                    Span::styled(" ".repeat(pad), fill_style),
                     Span::styled(count_text, count_style),
-                    Span::raw(" "),
+                    Span::styled(" ".repeat(trailing), fill_style),
                 ]));
                 click_rows.push(Some(*index));
             }
@@ -2251,33 +2430,55 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, state: &mut AppState) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// Display width in terminal cells (handles wide CJK/emoji and combining
+/// marks, unlike `chars().count()` which counts code points).
+fn text_width(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
+}
+
+/// Collapse control characters (tabs, newlines, …) to spaces so a value can
+/// never break table alignment or corrupt the terminal.
+fn clean_inline(text: &str) -> String {
+    text.chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
+/// Truncate `text` to at most `max` terminal cells, appending an ellipsis when
+/// it had to be shortened.
 fn truncate_chars(text: &str, max: usize) -> String {
     if max == 0 {
         return String::new();
     }
-    let count = text.chars().count();
-    if count <= max {
+    if text_width(text) <= max {
         return text.to_string();
     }
     if max == 1 {
         return "…".to_string();
     }
-    let mut out: String = text.chars().take(max - 1).collect();
+    let budget = max - 1;
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let width = ch.width().unwrap_or(0);
+        if used + width > budget {
+            break;
+        }
+        out.push(ch);
+        used += width;
+    }
     out.push('…');
     out
 }
 
-/// Truncate or pad `text` to exactly `width` characters.
+/// Truncate or pad `text` to exactly `width` terminal cells.
 fn fit_cell(text: &str, width: usize, align_right: bool) -> String {
     if width == 0 {
         return String::new();
     }
     let truncated = truncate_chars(text, width);
-    let len = truncated.chars().count();
-    if len >= width {
-        return truncated;
-    }
-    let pad = " ".repeat(width - len);
+    let len = text_width(&truncated);
+    let pad = " ".repeat(width.saturating_sub(len));
     if align_right {
         format!("{pad}{truncated}")
     } else {
@@ -2285,13 +2486,13 @@ fn fit_cell(text: &str, width: usize, align_right: bool) -> String {
     }
 }
 
-/// Source column text: the primary source plus a `+N` count when merged.
-fn source_cell_text(app: &InstalledApp) -> String {
-    let primary = app.primary_source();
-    if app.sources.len() > 1 {
-        format!("{} +{}", primary.label(), app.sources.len() - 1)
-    } else {
-        primary.label().to_string()
+/// Provider label shown in the list's source column. Rows show their primary
+/// provider only (DNF, Flatpak, AppImage, …) — never a `+N` suffix. The
+/// desktop-only entry label is shortened to fit the fixed list column.
+fn source_cell_text(app: &InstalledApp) -> &'static str {
+    match app.primary_source() {
+        SourceKind::DesktopOnly => "Desktop",
+        source => source.label(),
     }
 }
 
@@ -2315,6 +2516,115 @@ fn version_cell_text(app: &InstalledApp) -> String {
     }
 }
 
+/// Column widths for the application list. Computed from the whole filtered
+/// list (not just the visible page) so columns never jump around while
+/// scrolling, and shrunk gracefully on narrow terminals instead of collapsing
+/// the name column or clipping columns off-screen.
+#[derive(Debug)]
+struct ListLayout {
+    name_w: usize,
+    desc_w: usize,
+    src_w: usize,
+    ver_w: usize,
+    size_w: usize,
+}
+
+fn plan_list_layout(
+    apps: &[InstalledApp],
+    filtered: &[usize],
+    pinned_uids: &[String],
+    width: usize,
+) -> ListLayout {
+    let mut name_nat = 8usize;
+    let mut src_nat = 3usize;
+    let mut ver_nat = 4usize;
+    let mut size_nat = 0usize;
+    for &index in filtered {
+        let app = &apps[index];
+        let marker_w = usize::from(pinned_uids.iter().any(|uid| uid == &app.uid)) * 2
+            + usize::from(app.is_broken) * 2;
+        name_nat = name_nat.max(text_width(&clean_inline(&app.name)) + marker_w);
+        src_nat = src_nat.max(text_width(source_cell_text(app)));
+        ver_nat = ver_nat.max(text_width(&clean_inline(&version_cell_text(app))));
+        if let Some(size) = app
+            .size
+            .as_deref()
+            .map(str::trim)
+            .filter(|size| !size.is_empty())
+        {
+            size_nat = size_nat.max(text_width(&clean_inline(size)));
+        }
+    }
+    // Compact list labels top out at 9 cells ("Distrobox", "Local bin").
+    // Versions over 12 cells are elided here and shown in full in the
+    // Inspector / Details modal.
+    let src_nat = src_nat.clamp(3, 9);
+    let ver_nat = ver_nat.clamp(4, 12);
+    let size_nat = size_nat.min(9);
+
+    let width = width.max(1);
+    let mut src_w = src_nat;
+    let mut ver_w = ver_nat;
+    let mut size_w = size_nat;
+
+    // Width used by everything except name/description: two-cell selection
+    // marker prefix plus every present column with its two-cell gap.
+    let overhead = |src: usize, ver: usize, size: usize| -> usize {
+        2 + if src > 0 { 2 + src } else { 0 }
+            + if ver > 0 { 2 + ver } else { 0 }
+            + if size > 0 { 2 + size } else { 0 }
+    };
+    let desired_name = 12usize.min(width.saturating_sub(1)).max(1);
+
+    // Drop the optional size column before squeezing the name.
+    if size_w > 0 && overhead(src_w, ver_w, size_w) + desired_name > width {
+        size_w = 0;
+    }
+    // Then shorten the version column (keeping at least 3 cells).
+    if overhead(src_w, ver_w, size_w) + desired_name > width {
+        while ver_w > 3 && overhead(src_w, ver_w, size_w) + desired_name > width {
+            ver_w -= 1;
+        }
+    }
+    // Then shorten the source column on very narrow terminals.
+    if overhead(src_w, ver_w, size_w) + desired_name > width {
+        while src_w > 3 && overhead(src_w, ver_w, size_w) + desired_name > width {
+            src_w -= 1;
+        }
+    }
+    // Extremely narrow panes: drop columns until at least one name cell fits.
+    while overhead(src_w, ver_w, size_w) + 1 > width {
+        if size_w > 0 {
+            size_w = 0;
+        } else if ver_w > 0 {
+            ver_w = 0;
+        } else if src_w > 0 {
+            src_w = 0;
+        } else {
+            break;
+        }
+    }
+
+    let avail = width.saturating_sub(overhead(src_w, ver_w, size_w)).max(1);
+    // Full names come before descriptions, capped at 40 cells so one extreme
+    // package name cannot eat the whole row.
+    let mut name_w = name_nat.min(avail).min(40).max(1);
+    let leftover = avail.saturating_sub(name_w);
+    let desc_w = if leftover >= 12 { leftover - 2 } else { 0 };
+    if desc_w == 0 {
+        // No room for a description: the name column absorbs the slack so the
+        // right-hand columns sit flush against the right edge.
+        name_w = avail;
+    }
+    ListLayout {
+        name_w: name_w.max(1),
+        desc_w,
+        src_w,
+        ver_w,
+        size_w,
+    }
+}
+
 fn draw_list(
     frame: &mut Frame,
     area: Rect,
@@ -2322,7 +2632,32 @@ fn draw_list(
     filtered: &[usize],
     focused: bool,
 ) {
-    let block = rounded_block(format!("Applications · {}", filtered.len()), focused);
+    // Block vertical padding is zero, so the viewport height is known before
+    // building the title. Include the visible range in the title whenever the
+    // list scrolls so it is clear that more applications exist.
+    let viewport_height = area.height.saturating_sub(2) as usize;
+    let mut title = if state.meta.is_some() {
+        format!("Applications · {}", filtered.len())
+    } else {
+        "Applications".to_string()
+    };
+    if state.meta.is_some() && !filtered.is_empty() && viewport_height > 0 {
+        if state.selected < state.list_offset {
+            state.list_offset = state.selected;
+        } else if state.selected >= state.list_offset + viewport_height {
+            state.list_offset = state.selected + 1 - viewport_height;
+        }
+        let max_offset = filtered.len().saturating_sub(viewport_height);
+        if state.list_offset > max_offset {
+            state.list_offset = max_offset;
+        }
+        let start = state.list_offset;
+        let end = filtered.len().min(start + viewport_height);
+        if filtered.len() > viewport_height {
+            title = format!("Applications · {}-{}/{}", start + 1, end, filtered.len());
+        }
+    }
+    let block = rounded_block(title, focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     state.pane_areas.list = inner;
@@ -2385,53 +2720,10 @@ fn draw_list(
     let start = state.list_offset;
     let end = filtered.len().min(start + per_page);
 
-    // Column widths are computed from the visible page so every row aligns.
-    let mut src_w = 4usize;
-    let mut ver_w = 4usize;
-    let mut size_w = 4usize;
-    let mut name_longest = 8usize;
-    for position in start..end {
-        let app = &state.apps[filtered[position]];
-        src_w = src_w.max(source_cell_text(app).chars().count());
-        ver_w = ver_w.max(version_cell_text(app).chars().count());
-        size_w = size_w.max(
-            app.size
-                .as_deref()
-                .map(|size| size.trim().chars().count())
-                .unwrap_or(0),
-        );
-        // Reserve room for pinned/broken markers so they never truncate names.
-        let marker_len = usize::from(
-            state
-                .config
-                .pinned_uids
-                .iter()
-                .any(|uid| uid == &app.uid),
-        ) * 2
-            + usize::from(app.is_broken) * 2;
-        name_longest = name_longest.max(app.name.chars().count() + marker_len);
-    }
-    let src_w = src_w.min(16);
-    let ver_w = ver_w.min(14);
-    let size_w = size_w.clamp(4, 9);
-    // Layout: marker(2) + name + 2 + [description + 2] + source + 2 + version
-    // + 2 + size. `fixed` is everything except name/description.
-    let fixed = 8 + src_w + ver_w + size_w;
-    let remaining = width.saturating_sub(fixed);
-    let (name_w, desc_w) = if remaining >= 26 {
-        let name_w = name_longest.min(remaining / 2).max(10);
-        let desc_w = remaining.saturating_sub(name_w + 2);
-        if desc_w >= 10 {
-            (name_w, desc_w)
-        } else {
-            (name_longest.min(remaining).max(1), 0)
-        }
-    } else {
-        (name_longest.min(remaining).max(1), 0)
-    };
-    let use_desc = desc_w >= 10;
-
     let pinned_uids = state.config.pinned_uids.clone();
+    let layout = plan_list_layout(&state.apps, filtered, &pinned_uids, width);
+    let use_desc = layout.desc_w >= 10;
+
     let mut lines: Vec<Line> = Vec::with_capacity(per_page);
     let mut click_rows: Vec<Option<usize>> = Vec::with_capacity(per_page);
     for position in start..end {
@@ -2459,17 +2751,29 @@ fn draw_list(
         } else {
             Style::default().fg(DIM)
         };
+        // Gaps carry the selection background too, so the highlight bar is one
+        // continuous strip rather than broken pieces behind the text.
+        let gap_style = if selected { base } else { Style::default() };
+        let gap = || Span::styled("  ", gap_style);
 
         // Column 1: selection marker + name + status indicators.
-        let mut markers: Vec<(char, Color)> = Vec::new();
+        let mut markers: Vec<(String, Color)> = Vec::new();
         if pinned {
-            markers.push(('●', YELLOW));
+            markers.push((" ●".to_string(), YELLOW));
         }
         if app.is_broken {
-            markers.push(('✕', RED));
+            markers.push((" ✕".to_string(), RED));
         }
-        let markers_w = markers.len() * 2;
-        let name_text = truncate_chars(&app.name, name_w.saturating_sub(markers_w).max(1));
+        let mut markers_w: usize = markers.iter().map(|(text, _)| text_width(text)).sum();
+        if markers_w >= layout.name_w {
+            markers.clear();
+            markers_w = 0;
+        }
+        let clean_name = clean_inline(&app.name);
+        let name_text = truncate_chars(
+            &clean_name,
+            layout.name_w.saturating_sub(markers_w).max(1),
+        );
         let mut spans: Vec<Span> = vec![
             Span::styled(if selected { "▸ " } else { "  " }, plain(ACCENT)),
             Span::styled(
@@ -2486,50 +2790,83 @@ fn draw_list(
             ),
         ];
         for (marker, color) in &markers {
-            spans.push(Span::styled(format!(" {marker}"), plain(*color)));
+            spans.push(Span::styled(marker.clone(), plain(*color)));
         }
-        let used_name = 2 + name_text.chars().count() + markers_w;
-        if used_name < name_w + 2 {
-            spans.push(Span::raw(" ".repeat(name_w + 2 - used_name)));
-        } else {
-            spans.push(Span::raw("  "));
+        let name_pad = layout
+            .name_w
+            .saturating_sub(text_width(&name_text) + markers_w);
+        spans.push(Span::styled(" ".repeat(name_pad), gap_style));
+        let has_src = layout.src_w > 0;
+        let has_ver = layout.ver_w > 0;
+        let has_size = layout.size_w > 0;
+        let has_after_name = use_desc || has_src || has_ver || has_size;
+        if has_after_name {
+            spans.push(gap());
         }
 
-        // Column 2 (optional): subtle description.
+        // Column 2 (optional): subtle description, with an em dash placeholder
+        // when the provider did not supply one so the column reads as empty
+        // data rather than missing layout.
         if use_desc {
             let desc = app
                 .description
                 .as_deref()
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
-                .unwrap_or("");
-            spans.push(Span::styled(fit_cell(desc, desc_w, false), dim));
-            spans.push(Span::raw("  "));
+                .map(clean_inline)
+                .unwrap_or_else(|| "—".to_string());
+            spans.push(Span::styled(
+                fit_cell(&desc, layout.desc_w, false),
+                dim,
+            ));
+            if has_src || has_ver || has_size {
+                spans.push(gap());
+            }
         }
 
-        // Column 3: colored source label (no filled background).
-        spans.push(Span::styled(
-            fit_cell(&source_cell_text(app), src_w, false),
-            plain(source_color(primary)).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::raw("  "));
+        // Column 3: colored provider label (primary provider only).
+        if has_src {
+            spans.push(Span::styled(
+                fit_cell(source_cell_text(app), layout.src_w, false),
+                plain(source_color(primary)).add_modifier(Modifier::BOLD),
+            ));
+            if has_ver || has_size {
+                spans.push(gap());
+            }
+        }
 
         // Column 4: colored version (orange with ↑ when an update is available,
         // matching the GUI's update badge).
-        let version_style = if app.update_available().is_some() {
-            plain(ORANGE).add_modifier(Modifier::BOLD)
-        } else {
-            plain(TEXT)
-        };
-        spans.push(Span::styled(
-            fit_cell(&version_cell_text(app), ver_w, false),
-            version_style,
-        ));
-        spans.push(Span::raw("  "));
+        if has_ver {
+            let version_style = if app.update_available().is_some() {
+                plain(ORANGE).add_modifier(Modifier::BOLD)
+            } else {
+                plain(TEXT)
+            };
+            let version_text = clean_inline(&version_cell_text(app));
+            spans.push(Span::styled(
+                fit_cell(&version_text, layout.ver_w, false),
+                version_style,
+            ));
+            if has_size {
+                spans.push(gap());
+            }
+        }
 
-        // Column 5: right-aligned size.
-        let size_text = app.size.clone().unwrap_or_default();
-        spans.push(Span::styled(fit_cell(&size_text, size_w, true), dim));
+        // Column 5 (optional): right-aligned size, em dash when unknown.
+        if has_size {
+            let size_text = app
+                .size
+                .as_deref()
+                .map(str::trim)
+                .filter(|size| !size.is_empty())
+                .map(clean_inline)
+                .unwrap_or_else(|| "—".to_string());
+            spans.push(Span::styled(
+                fit_cell(&size_text, layout.size_w, true),
+                dim,
+            ));
+        }
 
         lines.push(Line::from(spans));
         click_rows.push(Some(position));
@@ -2543,45 +2880,55 @@ fn draw_inspector(
     area: Rect,
     state: &mut AppState,
     filtered: &[usize],
-    focused: bool,
+    _focused: bool,
 ) {
     let lines: Option<Vec<Line<'static>>> = state.selected_app(filtered).map(|app| {
         let pinned = state.config.is_pinned(&app.uid);
         detail_lines(app, pinned)
     });
-    let visible_height = area.height.saturating_sub(2) as usize;
-    let total = lines.as_ref().map(|lines| lines.len()).unwrap_or(0);
-    let max_scroll = total.saturating_sub(visible_height);
+    let inner_width = area.width.saturating_sub(4);
+    let inner_height = area.height.saturating_sub(2) as usize;
+    let paragraph = lines.map(|lines| Paragraph::new(lines).wrap(Wrap { trim: false }));
+    let total = if inner_width == 0 {
+        0
+    } else {
+        paragraph
+            .as_ref()
+            .map(|paragraph| paragraph.line_count(inner_width))
+            .unwrap_or(0)
+    };
+    let max_scroll = total.saturating_sub(inner_height);
     state.inspector_max_scroll = max_scroll;
     state.inspector_scroll = state.inspector_scroll.min(max_scroll);
     let title = if max_scroll > 0 {
         let first = state.inspector_scroll + 1;
-        let last = (state.inspector_scroll + visible_height).min(total);
+        let last = (state.inspector_scroll + inner_height).min(total);
         format!("Inspector · {first}-{last}/{total}")
     } else {
         "Inspector".to_string()
     };
-    let block = rounded_block(title, focused);
+    let block = rounded_block(title, false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     state.pane_areas.inspector = inner;
     if inner.height == 0 || inner.width == 0 {
         return;
     }
-    let Some(lines) = lines else {
-        frame.render_widget(
-            Paragraph::new("Select an application to inspect it.").style(Style::default().fg(DIM)),
-            inner,
-        );
-        return;
-    };
-    let start = state.inspector_scroll.min(lines.len());
-    let visible: Vec<Line> = lines
-        .into_iter()
-        .skip(start)
-        .take(inner.height as usize)
-        .collect();
-    frame.render_widget(Paragraph::new(visible).wrap(Wrap { trim: false }), inner);
+    match paragraph {
+        Some(paragraph) => {
+            frame.render_widget(
+                paragraph.scroll((state.inspector_scroll as u16, 0)),
+                inner,
+            );
+        }
+        None => {
+            frame.render_widget(
+                Paragraph::new("Select an application to inspect it.")
+                    .style(Style::default().fg(DIM)),
+                inner,
+            );
+        }
+    }
 }
 
 fn draw_inspector_modal(frame: &mut Frame, area: Rect, state: &mut AppState, filtered: &[usize]) {
@@ -2592,44 +2939,49 @@ fn draw_inspector_modal(frame: &mut Frame, area: Rect, state: &mut AppState, fil
         .max(10)
         .min(area.height.saturating_sub(2));
     let rect = centered_rect(area, width, height);
-    frame.render_widget(Clear, rect);
     let lines: Option<Vec<Line<'static>>> = state.selected_app(filtered).map(|app| {
         let pinned = state.config.is_pinned(&app.uid);
         detail_lines(app, pinned)
     });
-    let visible_height = height.saturating_sub(2) as usize;
-    let total = lines.as_ref().map(|lines| lines.len()).unwrap_or(0);
-    let max_scroll = total.saturating_sub(visible_height);
-    state.inspector_max_scroll = max_scroll;
-    state.inspector_scroll = state.inspector_scroll.min(max_scroll);
+    let inner_width = rect.width.saturating_sub(4);
+    let inner_height = rect.height.saturating_sub(2) as usize;
+    let paragraph = lines.map(|lines| Paragraph::new(lines).wrap(Wrap { trim: false }));
+    let total = if inner_width == 0 {
+        0
+    } else {
+        paragraph
+            .as_ref()
+            .map(|paragraph| paragraph.line_count(inner_width))
+            .unwrap_or(0)
+    };
+    let max_scroll = total.saturating_sub(inner_height);
+    state.modal_max_scroll = max_scroll;
+    state.modal_scroll = state.modal_scroll.min(max_scroll);
     let title = if max_scroll > 0 {
-        let first = state.inspector_scroll + 1;
-        let last = (state.inspector_scroll + visible_height).min(total);
+        let first = state.modal_scroll + 1;
+        let last = (state.modal_scroll + inner_height).min(total);
         format!("Details · Esc to close · {first}-{last}/{total}")
     } else {
         "Details · Esc to close".to_string()
     };
     let block = rounded_block(title, true);
     let inner = block.inner(rect);
+    frame.render_widget(Clear, rect);
     frame.render_widget(block, rect);
     state.pane_areas.inspector = inner;
-    let Some(lines) = lines else {
+    if inner.height == 0 || inner.width == 0 {
         return;
-    };
-    let start = state.inspector_scroll.min(lines.len());
-    let visible: Vec<Line> = lines
-        .into_iter()
-        .skip(start)
-        .take(inner.height as usize)
-        .collect();
-    frame.render_widget(Paragraph::new(visible).wrap(Wrap { trim: false }), inner);
+    }
+    if let Some(paragraph) = paragraph {
+        frame.render_widget(paragraph.scroll((state.modal_scroll as u16, 0)), inner);
+    }
 }
 
 fn draw_status(frame: &mut Frame, area: Rect, status: &Status) {
     let line = Line::from(vec![
         Span::raw(" "),
         Span::styled("● ", status.style()),
-        Span::styled(status.text.clone(), Style::default()),
+        Span::styled(clean_inline(&status.text), Style::default()),
     ]);
     frame.render_widget(Paragraph::new(line), area);
 }
@@ -2665,20 +3017,27 @@ fn footer_hints(state: &AppState) -> Vec<(&'static str, &'static str)> {
                     ("Enter", "Uninstall"),
                     ("Tab", "Remove data"),
                     ("Esc", "Cancel"),
+                    ("↑↓", "Scroll"),
                 ]
             } else {
                 vec![
                     ("Enter", "Confirm"),
-                    ("Tab", "Toggle data cleanup"),
+                    ("Tab", "Toggle data"),
                     ("Esc", "Cancel"),
+                    ("↑↓", "Scroll"),
                 ]
             }
         }
         Modal::UpdateConfirm { .. } | Modal::UpdateAll { .. } => {
-            vec![("Enter", "Confirm"), ("Esc", "Cancel")]
+            vec![("Enter", "Confirm"), ("Esc", "Cancel"), ("↑↓", "Scroll")]
         }
-        Modal::Guide { .. } => vec![("Enter", "Next"), ("←", "Back"), ("Esc", "Skip")],
-        Modal::Message { .. } => vec![("Esc", "Close")],
+        Modal::Guide { .. } => vec![
+            ("Enter", "Next"),
+            ("←", "Back"),
+            ("Esc", "Skip"),
+            ("↑↓", "Scroll"),
+        ],
+        Modal::Message { .. } => vec![("Esc", "Close"), ("↑↓", "Scroll")],
         Modal::Planning { .. } => vec![("Esc", "Cancel")],
         Modal::None => {
             if state.editing_search {
@@ -2715,19 +3074,44 @@ fn footer_hints(state: &AppState) -> Vec<(&'static str, &'static str)> {
     }
 }
 
-fn draw_footer(frame: &mut Frame, area: Rect, state: &AppState) {
-    let width = area.width as usize;
-    let mut spans: Vec<Span> = vec![Span::raw(" ")];
-    let mut used = 1usize;
+/// Pack the footer hints into rows that fit the terminal width. No hint is
+/// ever dropped (up to four rows); terminals too narrow for everything wrap
+/// the keycap bar instead of silently hiding keys such as Quit or Help.
+fn footer_rows(state: &AppState, width: usize) -> Vec<Vec<(&'static str, &'static str)>> {
+    let mut rows: Vec<Vec<(&'static str, &'static str)>> = Vec::new();
+    let mut current: Vec<(&'static str, &'static str)> = Vec::new();
+    let mut used = 1usize; // leading space on every row
     for (key, label) in footer_hints(state) {
-        let entry_width = key.chars().count() + label.chars().count() + 4;
-        if used + entry_width > width && used > 1 {
-            break;
+        let entry_width = text_width(key) + text_width(label) + 4;
+        if !current.is_empty() && used + entry_width > width {
+            rows.push(std::mem::take(&mut current));
+            used = 1;
         }
-        spans.extend(keycap(key, label));
+        current.push((key, label));
         used += entry_width;
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    if !current.is_empty() {
+        rows.push(current);
+    }
+    rows.truncate(4);
+    if rows.is_empty() {
+        rows.push(Vec::new());
+    }
+    rows
+}
+
+fn draw_footer(frame: &mut Frame, area: Rect, rows: &[Vec<(&'static str, &'static str)>]) {
+    let lines: Vec<Line> = rows
+        .iter()
+        .map(|row| {
+            let mut spans: Vec<Span> = vec![Span::raw(" ")];
+            for (key, label) in row {
+                spans.extend(keycap(key, label));
+            }
+            Line::from(spans)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn source_badge(source: SourceKind) -> Span<'static> {
@@ -2966,16 +3350,30 @@ fn detail_lines(app: &InstalledApp, pinned: bool) -> Vec<Line<'static>> {
         )));
         lines.push(Line::from(""));
     }
+    if app.sources.len() > 1 {
+        lines.push(Line::from(Span::styled(
+            " Merged from multiple providers — app appears once.",
+            Style::default().fg(DIM),
+        )));
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        if app.sources.len() > 1 {
-            " Merged from multiple providers — app appears once."
-        } else {
-            " u update · d uninstall · p pin · c copy · L launch · o open data"
-        },
+        " u update · d uninstall · p pin · c copy · L launch · o open data",
         Style::default().fg(DIM),
     )));
     lines
+}
+
+/// Build a modal title that shows the visible line range whenever the body
+/// scrolls, so content below the fold is clearly discoverable.
+fn scroll_modal_title(base: &str, scroll: usize, visible_height: usize, total: usize) -> String {
+    if total > visible_height && visible_height > 0 {
+        let first = scroll + 1;
+        let last = (scroll + visible_height).min(total);
+        format!(" {base} · {first}-{last}/{total} ")
+    } else {
+        format!(" {base} ")
+    }
 }
 
 fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
@@ -3025,39 +3423,51 @@ fn draw_planning(frame: &mut Frame, area: Rect, app: &InstalledApp, tick: usize)
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-fn draw_message(frame: &mut Frame, area: Rect, title: &str, body: &str) {
-    let width = 78.min(area.width.saturating_sub(4)).max(20);
-    let inner_width = width.saturating_sub(4);
-    let width_usize = (inner_width.max(1)) as usize;
-    let lines: usize = body
-        .lines()
-        .map(|line| {
-            let chars = line.chars().count();
-            if chars == 0 {
-                1
-            } else {
-                chars.div_ceil(width_usize)
-            }
-        })
-        .sum();
-    let height = (lines as u16 + 4).min(area.height.saturating_sub(2)).max(5);
+fn draw_message(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    body: &str,
+    scroll: &mut usize,
+    max_scroll: &mut usize,
+) {
+    let width = 78
+        .min(area.width.saturating_sub(4))
+        .max(20)
+        .min(area.width.saturating_sub(2).max(1));
+    let paragraph = Paragraph::new(body.to_string())
+        .style(Style::default().fg(TEXT))
+        .wrap(Wrap { trim: false })
+        .block(Block::new().padding(ratatui::widgets::Padding::uniform(1)));
+    // line_count includes the paragraph's one-cell top/bottom padding.
+    let content_width = width.saturating_sub(4).max(1);
+    let total = paragraph.line_count(content_width);
+    let max_height = area.height.saturating_sub(2).max(1);
+    let height = (total as u16)
+        .saturating_add(2) // outer border
+        .min(max_height)
+        .max(5.min(max_height));
     let rect = centered_rect(area, width, height);
+    let inner_height = height.saturating_sub(2) as usize;
+    *max_scroll = total.saturating_sub(inner_height);
+    *scroll = (*scroll).min(*max_scroll);
+    let title_text = if *max_scroll > 0 {
+        let first = *scroll + 1;
+        let last = (*scroll + inner_height).min(total);
+        format!(" {title} · {first}-{last}/{total} ")
+    } else {
+        format!(" {title} ")
+    };
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(format!(" {title} "))
+        .title(title_text)
         .title_alignment(Alignment::Center)
         .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
         .border_style(Style::default().fg(ACCENT));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
-    frame.render_widget(
-        Paragraph::new(body.to_string())
-            .style(Style::default().fg(TEXT))
-            .wrap(Wrap { trim: false })
-            .block(Block::new().padding(ratatui::widgets::Padding::uniform(1))),
-        inner,
-    );
+    frame.render_widget(paragraph.scroll((*scroll as u16, 0)), inner);
 }
 
 fn preview_lines(app: &InstalledApp, plan: &UninstallPlan) -> Vec<Line<'static>> {
@@ -3187,18 +3597,30 @@ fn preview_lines(app: &InstalledApp, plan: &UninstallPlan) -> Vec<Line<'static>>
         }
     }
     if !plan.dry_run_output.trim().is_empty() {
-        let preview: Vec<&str> = plan
+        // The dry-run body is scrollable; show a generous block of the
+        // provider output (with an explicit truncation note) so it no longer
+        // stops abruptly after the first transaction summary line.
+        const SHOWN_OUTPUT_LINES: usize = 32;
+        let all_lines: Vec<&str> = plan
             .dry_run_output
             .lines()
             .filter(|line| !line.trim().is_empty())
-            .take(4)
             .collect();
-        if !preview.is_empty() {
+        if !all_lines.is_empty() {
             lines.push(Line::from(label_span("Output")));
-            for line in preview {
-                let line: String = line.chars().take(110).collect();
+            for line in all_lines.iter().take(SHOWN_OUTPUT_LINES) {
+                let line = truncate_chars(&clean_inline(line), 200);
                 lines.push(Line::from(Span::styled(
                     format!("   {line}"),
+                    Style::default().fg(DIM),
+                )));
+            }
+            if all_lines.len() > SHOWN_OUTPUT_LINES {
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "   … {} more dry-run output line(s) not shown",
+                        all_lines.len() - SHOWN_OUTPUT_LINES
+                    ),
                     Style::default().fg(DIM),
                 )));
             }
@@ -3257,82 +3679,42 @@ fn preview_lines(app: &InstalledApp, plan: &UninstallPlan) -> Vec<Line<'static>>
     lines
 }
 
-fn draw_preview(
-    frame: &mut Frame,
-    area: Rect,
+fn preview_footer_lines(
     app: &InstalledApp,
     plan: &UninstallPlan,
     typed: &str,
     error: Option<&str>,
     purge_data: bool,
-) {
-    let width = 92.min(area.width.saturating_sub(2)).max(30);
-    // inner width minus border (2) and one-cell padding on each side (2)
-    let text_width = width.saturating_sub(4).max(1) as usize;
-    let body_lines = preview_lines(app, plan);
-    let estimated_body: usize = body_lines
-        .iter()
-        .map(|line| {
-            let chars = line.width();
-            if chars == 0 {
-                1
-            } else {
-                chars.div_ceil(text_width)
-            }
-        })
-        .sum();
-    let footer_height: u16 = if !plan.can_uninstall {
-        2
-    } else if plan.protected {
-        4
-    } else {
-        3
-    };
-    let height = (estimated_body as u16 + footer_height + 3)
-        .min(area.height.saturating_sub(2))
-        .max(8);
-    let rect = centered_rect(area, width, height);
-
-    let border_color = if !plan.can_uninstall {
-        DIM
-    } else if plan.protected {
-        RED
-    } else {
-        ACCENT
-    };
-
-    frame.render_widget(Clear, rect);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .title(if plan.protected {
-            " Uninstall preview · protected system component "
-        } else {
-            " Uninstall preview (dry run) "
-        })
-        .title_alignment(Alignment::Center)
-        .title_style(
-            Style::default()
-                .fg(border_color)
-                .add_modifier(Modifier::BOLD),
-        )
-        .border_style(Style::default().fg(border_color));
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-
-    let [body_area, footer_area] = Layout::vertical([
-        Constraint::Min(1),
-        Constraint::Length(footer_height),
-    ])
-    .areas(inner);
-
-    frame.render_widget(
-        Paragraph::new(body_lines)
-            .wrap(Wrap { trim: false })
-            .block(Block::new().padding(ratatui::widgets::Padding::uniform(1))),
-        body_area,
-    );
-
+    width: usize,
+) -> Vec<Line<'static>> {
     let has_leftover = !plan.impact.leftover_data_paths.is_empty();
+    // Pick the longest toggle explanation that fits the footer on one line so
+    // the opt-in data-cleanup note never wraps into an unindented fragment.
+    const TOGGLE_LABEL: &str = "Also remove user data/config";
+    let prefix_width = 3 + 4; // "   " + "[x] "
+    let suffix_full = if has_leftover {
+        "  (Tab toggles; moved to Trash)"
+    } else {
+        "  (no detected paths)"
+    };
+    let suffix_compact = if has_leftover {
+        "  (Tab; Trash)"
+    } else {
+        "  (none)"
+    };
+    let label = if prefix_width + text_width(TOGGLE_LABEL) > width {
+        truncate_chars(TOGGLE_LABEL, width.saturating_sub(prefix_width))
+    } else {
+        TOGGLE_LABEL.to_string()
+    };
+    let base_width = prefix_width + text_width(&label);
+    let suffix = if base_width + text_width(suffix_full) <= width {
+        suffix_full
+    } else if base_width + text_width(suffix_compact) <= width {
+        suffix_compact
+    } else {
+        ""
+    };
     let toggle_line = Line::from(vec![
         Span::styled("   ", Style::default()),
         Span::styled(
@@ -3342,28 +3724,18 @@ fn draw_preview(
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            "Also remove user data/config",
+            label,
             Style::default().fg(if has_leftover { TEXT } else { DIM }),
         ),
-        Span::styled(
-            if has_leftover {
-                "  (Tab toggles; moved to Trash)"
-            } else {
-                "  (no detected paths)"
-            },
-            Style::default().fg(DIM),
-        ),
+        Span::styled(suffix, Style::default().fg(DIM)),
     ]);
-    let footer_lines: Vec<Line> = if !plan.can_uninstall {
+    if !plan.can_uninstall {
         vec![
             Line::from(Span::styled(
                 " This application cannot be uninstalled by Almari.",
                 Style::default().fg(RED).add_modifier(Modifier::BOLD),
             )),
-            Line::from(Span::styled(
-                " Esc close",
-                Style::default().fg(DIM),
-            )),
+            Line::from(Span::styled(" Esc close", Style::default().fg(DIM))),
         ]
     } else if plan.protected {
         let expected = plan
@@ -3386,7 +3758,7 @@ fn draw_preview(
             ),
             Span::styled("▏", Style::default().fg(ACCENT)),
         ];
-        let mut lines = vec![Line::from(""), Line::from(input_spans)];
+        let mut lines = vec![Line::from(input_spans)];
         if let Some(error) = error {
             lines.push(Line::from(Span::styled(
                 format!("   {error}"),
@@ -3398,14 +3770,16 @@ fn draw_preview(
                     "   Enter confirm & uninstall",
                     Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled("   ·   Esc cancel (nothing changes)", Style::default().fg(DIM)),
+                Span::styled(
+                    "   ·   Esc cancel (nothing changes)",
+                    Style::default().fg(DIM),
+                ),
             ]));
         }
         lines.push(toggle_line);
         lines
     } else {
         vec![
-            Line::from(""),
             Line::from(vec![
                 Span::styled(
                     "   Enter confirm & uninstall",
@@ -3415,11 +3789,88 @@ fn draw_preview(
             ]),
             toggle_line,
         ]
+    }
+}
+
+fn draw_preview(
+    frame: &mut Frame,
+    area: Rect,
+    app: &InstalledApp,
+    plan: &UninstallPlan,
+    typed: &str,
+    error: Option<&str>,
+    purge_data: bool,
+    scroll: &mut usize,
+    max_scroll: &mut usize,
+) {
+    let max_width = area.width.saturating_sub(2).max(1);
+    let width = 92.min(max_width).max(30.min(max_width));
+    let body_lines = preview_lines(app, plan);
+    let body_paragraph = Paragraph::new(body_lines)
+        .wrap(Wrap { trim: false })
+        .block(Block::new().padding(ratatui::widgets::Padding::uniform(1)));
+    // inner width minus border (2) and one-cell padding on each side (2)
+    let text_width = width.saturating_sub(4).max(1);
+    let total_body_lines = body_paragraph.line_count(text_width);
+    let inner_width = width.saturating_sub(2).max(1);
+    let footer_paragraph =
+        Paragraph::new(preview_footer_lines(app, plan, typed, error, purge_data, inner_width as usize))
+            .wrap(Wrap { trim: false });
+    let total_footer_lines = footer_paragraph.line_count(inner_width);
+    let max_height = area.height.saturating_sub(2).max(1);
+    let height = (total_body_lines as u16)
+        .saturating_add(total_footer_lines as u16)
+        .saturating_add(2) // outer border
+        .min(max_height)
+        .max(8.min(max_height));
+    let rect = centered_rect(area, width, height);
+
+    let border_color = if !plan.can_uninstall {
+        DIM
+    } else if plan.protected {
+        RED
+    } else {
+        ACCENT
     };
-    frame.render_widget(
-        Paragraph::new(footer_lines).wrap(Wrap { trim: false }),
-        footer_area,
+
+    let inner_height = height.saturating_sub(2);
+    let footer_height = (total_footer_lines as u16).min(inner_height.saturating_sub(1));
+    let body_height = inner_height.saturating_sub(footer_height);
+    *max_scroll = total_body_lines.saturating_sub(body_height as usize);
+    *scroll = (*scroll).min(*max_scroll);
+    let title = scroll_modal_title(
+        if plan.protected {
+            "Uninstall preview · protected system component"
+        } else {
+            "Uninstall preview (dry run)"
+        },
+        *scroll,
+        body_height as usize,
+        total_body_lines,
     );
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(title)
+        .title_alignment(Alignment::Center)
+        .title_style(
+            Style::default()
+                .fg(border_color)
+                .add_modifier(Modifier::BOLD),
+        )
+        .border_style(Style::default().fg(border_color));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let [body_area, footer_area] = Layout::vertical([
+        Constraint::Length(body_height),
+        Constraint::Length(footer_height),
+    ])
+    .areas(inner);
+    frame.render_widget(body_paragraph.scroll((*scroll as u16, 0)), body_area);
+    frame.render_widget(footer_paragraph, footer_area);
 }
 
 
@@ -3486,55 +3937,77 @@ fn update_plan_lines(plan: &UpdatePlan) -> Vec<Line<'static>> {
     lines
 }
 
-fn draw_update_confirm(frame: &mut Frame, area: Rect, plan: &UpdatePlan) {
-    let width = 88.min(area.width.saturating_sub(2)).max(30);
-    let text_width = width.saturating_sub(4).max(1) as usize;
+fn draw_update_confirm(
+    frame: &mut Frame,
+    area: Rect,
+    plan: &UpdatePlan,
+    scroll: &mut usize,
+    max_scroll: &mut usize,
+) {
+    let max_width = area.width.saturating_sub(2).max(1);
+    let width = 88.min(max_width).max(30.min(max_width));
     let body_lines = update_plan_lines(plan);
-    let estimated: usize = body_lines
-        .iter()
-        .map(|line| {
-            let chars = line.width();
-            if chars == 0 { 1 } else { chars.div_ceil(text_width) }
-        })
-        .sum();
-    let height = (estimated as u16 + 5)
-        .min(area.height.saturating_sub(2))
-        .max(8);
+    let body_paragraph = Paragraph::new(body_lines)
+        .wrap(Wrap { trim: false })
+        .block(Block::new().padding(ratatui::widgets::Padding::uniform(1)));
+    let text_width = width.saturating_sub(4).max(1);
+    let total_body_lines = body_paragraph.line_count(text_width);
+    let footer_paragraph = Paragraph::new(vec![Line::from(vec![
+        Span::styled(
+            "   Enter confirm & update",
+            Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("   ·   Esc cancel", Style::default().fg(DIM)),
+    ])])
+    .wrap(Wrap { trim: false });
+    let inner_width = width.saturating_sub(2).max(1);
+    let total_footer_lines = footer_paragraph.line_count(inner_width);
+    let max_height = area.height.saturating_sub(2).max(1);
+    let height = (total_body_lines as u16)
+        .saturating_add(total_footer_lines as u16)
+        .saturating_add(2) // outer border
+        .min(max_height)
+        .max(8.min(max_height));
     let rect = centered_rect(area, width, height);
+    let inner_height = height.saturating_sub(2);
+    let footer_height = (total_footer_lines as u16).min(inner_height.saturating_sub(1));
+    let body_height = inner_height.saturating_sub(footer_height);
+    *max_scroll = total_body_lines.saturating_sub(body_height as usize);
+    *scroll = (*scroll).min(*max_scroll);
+    let title = scroll_modal_title(
+        "Update selected application",
+        *scroll,
+        body_height as usize,
+        total_body_lines,
+    );
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(" Update selected application ")
+        .title(title)
         .title_alignment(Alignment::Center)
         .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
         .border_style(Style::default().fg(ACCENT));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
     let [body_area, footer_area] = Layout::vertical([
-        Constraint::Min(1),
-        Constraint::Length(2),
+        Constraint::Length(body_height),
+        Constraint::Length(footer_height),
     ])
     .areas(inner);
-    frame.render_widget(
-        Paragraph::new(body_lines)
-            .wrap(Wrap { trim: false })
-            .block(Block::new().padding(ratatui::widgets::Padding::uniform(1))),
-        body_area,
-    );
-    let footer = vec![
-        Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                "   Enter confirm & update",
-                Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("   ·   Esc cancel", Style::default().fg(DIM)),
-        ]),
-    ];
-    frame.render_widget(Paragraph::new(footer), footer_area);
+    frame.render_widget(body_paragraph.scroll((*scroll as u16, 0)), body_area);
+    frame.render_widget(footer_paragraph, footer_area);
 }
 
-fn draw_update_all(frame: &mut Frame, area: Rect, plan: &UpdateAllPlan) {
+fn draw_update_all(
+    frame: &mut Frame,
+    area: Rect,
+    plan: &UpdateAllPlan,
+    scroll: &mut usize,
+    max_scroll: &mut usize,
+) {
     let mut lines: Vec<Line<'static>> = Vec::new();
     lines.push(Line::from(Span::styled(
         format!(
@@ -3595,67 +4068,77 @@ fn draw_update_all(frame: &mut Frame, area: Rect, plan: &UpdateAllPlan) {
         )));
     }
 
-    let width = 92.min(area.width.saturating_sub(2)).max(36);
-    let height = (lines.len() as u16 + 4)
-        .min(area.height.saturating_sub(2))
-        .max(8);
+    let max_width = area.width.saturating_sub(2).max(1);
+    let width = 92.min(max_width).max(36.min(max_width));
+    let body_paragraph = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .block(Block::new().padding(ratatui::widgets::Padding::uniform(1)));
+    let text_width = width.saturating_sub(4).max(1);
+    let total_body_lines = body_paragraph.line_count(text_width);
+    let footer_paragraph = Paragraph::new(vec![Line::from(vec![
+        Span::styled(
+            "   Enter run grouped updates",
+            Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "   ·   Esc cancel   ·   pinned apps are skipped",
+            Style::default().fg(DIM),
+        ),
+    ])])
+    .wrap(Wrap { trim: false });
+    let inner_width = width.saturating_sub(2).max(1);
+    let total_footer_lines = footer_paragraph.line_count(inner_width);
+    let max_height = area.height.saturating_sub(2).max(1);
+    let height = (total_body_lines as u16)
+        .saturating_add(total_footer_lines as u16)
+        .saturating_add(2) // outer border
+        .min(max_height)
+        .max(8.min(max_height));
     let rect = centered_rect(area, width, height);
+    let inner_height = height.saturating_sub(2);
+    let footer_height = (total_footer_lines as u16).min(inner_height.saturating_sub(1));
+    let body_height = inner_height.saturating_sub(footer_height);
+    *max_scroll = total_body_lines.saturating_sub(body_height as usize);
+    *scroll = (*scroll).min(*max_scroll);
+    let title = scroll_modal_title(
+        "Update All — grouped by provider",
+        *scroll,
+        body_height as usize,
+        total_body_lines,
+    );
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(" Update All — grouped by provider ")
+        .title(title)
         .title_alignment(Alignment::Center)
         .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
         .border_style(Style::default().fg(ACCENT));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
     let [body_area, footer_area] = Layout::vertical([
-        Constraint::Min(1),
-        Constraint::Length(2),
+        Constraint::Length(body_height),
+        Constraint::Length(footer_height),
     ])
     .areas(inner);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(Block::new().padding(ratatui::widgets::Padding::uniform(1))),
-        body_area,
-    );
-    let footer = vec![
-        Line::from(""),
-        Line::from(vec![
-            Span::styled(
-                "   Enter run grouped updates",
-                Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                "   ·   Esc cancel   ·   pinned apps are skipped",
-                Style::default().fg(DIM),
-            ),
-        ]),
-    ];
-    frame.render_widget(Paragraph::new(footer), footer_area);
+    frame.render_widget(body_paragraph.scroll((*scroll as u16, 0)), body_area);
+    frame.render_widget(footer_paragraph, footer_area);
 }
 
-fn draw_guide(frame: &mut Frame, area: Rect, index: usize) {
+fn draw_guide(
+    frame: &mut Frame,
+    area: Rect,
+    index: usize,
+    scroll: &mut usize,
+    max_scroll: &mut usize,
+) {
     let total = GUIDE_STEPS.len();
     let step = &GUIDE_STEPS[index.min(total - 1)];
-    let width = 86.min(area.width.saturating_sub(2)).max(36);
-    let height = 20.min(area.height.saturating_sub(2)).max(10);
-    let rect = centered_rect(area, width, height);
-    frame.render_widget(Clear, rect);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .title(format!(" Quick Guide · card {}/{} ", index + 1, total))
-        .title_alignment(Alignment::Center)
-        .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-        .border_style(Style::default().fg(ACCENT));
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-    let [body_area, footer_area] = Layout::vertical([
-        Constraint::Min(1),
-        Constraint::Length(2),
-    ])
-    .areas(inner);
+    let max_width = area.width.saturating_sub(2).max(1);
+    let width = 86.min(max_width).max(36.min(max_width));
+    let max_height = area.height.saturating_sub(2).max(1);
     let mut lines: Vec<Line> = vec![
         Line::from(""),
         Line::from(Span::styled(
@@ -3690,37 +4173,78 @@ fn draw_guide(frame: &mut Frame, area: Rect, index: usize) {
         spans.extend(dots);
         spans
     }));
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(Block::new().padding(ratatui::widgets::Padding::uniform(1))),
-        body_area,
-    );
+    let paragraph = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .block(Block::new().padding(ratatui::widgets::Padding::uniform(1)));
+    let content_width = width.saturating_sub(4).max(1);
+    let total_lines = paragraph.line_count(content_width);
     let next_label = if index + 1 >= total {
         "Enter finish"
     } else {
         "Enter/→ next"
     };
-    let footer = vec![
+    let footer_paragraph = Paragraph::new(vec![
         Line::from(vec![
             Span::styled(
                 format!("   {next_label}"),
                 Style::default().fg(YELLOW).add_modifier(Modifier::BOLD),
             ),
-            Span::styled("   ·   ← back   ·   Esc skip & close", Style::default().fg(DIM)),
+            Span::styled(
+                "   ·   ← back   ·   Esc skip & close",
+                Style::default().fg(DIM),
+            ),
         ]),
         Line::from(Span::styled(
             "   Reopen this Quick Guide anytime with ?",
             Style::default().fg(DIM),
         )),
-    ];
-    frame.render_widget(Paragraph::new(footer), footer_area);
+    ])
+    .wrap(Wrap { trim: false });
+    let inner_width = width.saturating_sub(2).max(1);
+    let total_footer_lines = footer_paragraph.line_count(inner_width);
+    let desired = (total_lines as u16)
+        .saturating_add(total_footer_lines as u16)
+        .saturating_add(2);
+    let height = desired
+        .max(10.min(max_height))
+        .min(max_height);
+    let rect = centered_rect(area, width, height);
+    let inner_height = height.saturating_sub(2);
+    let footer_height = (total_footer_lines as u16).min(inner_height);
+    let body_height = inner_height.saturating_sub(footer_height);
+    *max_scroll = total_lines.saturating_sub(body_height as usize);
+    *scroll = (*scroll).min(*max_scroll);
+    let title = scroll_modal_title(
+        &format!("Quick Guide · card {}/{}", index + 1, total),
+        *scroll,
+        body_height as usize,
+        total_lines,
+    );
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(title)
+        .title_alignment(Alignment::Center)
+        .title_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+        .border_style(Style::default().fg(ACCENT));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let [body_area, footer_area] = Layout::vertical([
+        Constraint::Length(body_height),
+        Constraint::Length(footer_height),
+    ])
+    .areas(inner);
+    frame.render_widget(paragraph.scroll((*scroll as u16, 0)), body_area);
+    frame.render_widget(footer_paragraph, footer_area);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use almari::model::UpdateInfo;
+    use almari::model::{UninstallImpact, UpdateInfo};
 
     fn line_text(line: &Line<'_>) -> String {
         line.spans
@@ -3916,6 +4440,8 @@ mod tests {
             click_sidebar_rows: Vec::new(),
             click_list_rows: Vec::new(),
             modal: Modal::None,
+            modal_scroll: 0,
+            modal_max_scroll: 0,
             status: None,
             tick: 0,
             tx,
@@ -4134,6 +4660,409 @@ mod tests {
             },
         );
         assert_eq!(state.chip, Chip::Gui);
+    }
+
+    fn sample_uninstall_plan(
+        app: &InstalledApp,
+        dry_run_output: String,
+        leftover_data_paths: Vec<PathBuf>,
+    ) -> UninstallPlan {
+        let argv = if app.uninstall_cmd.is_empty() {
+            vec![
+                "flatpak".to_string(),
+                "uninstall".to_string(),
+                "-y".to_string(),
+                app.id.clone(),
+            ]
+        } else {
+            app.uninstall_cmd.clone()
+        };
+        UninstallPlan {
+            uid: app.uid.clone(),
+            name: app.name.clone(),
+            id: app.id.clone(),
+            source: app.primary_source(),
+            argv: argv.clone(),
+            dry_run_argv: Some(argv.clone()),
+            dry_run_succeeded: true,
+            dry_run_exit_code: Some(1),
+            dry_run_output,
+            would_remove: vec![app.id.clone()],
+            additional_package_count: 0,
+            preview_available: true,
+            warnings: Vec::new(),
+            protected: false,
+            protected_reason: None,
+            typed_confirmation: None,
+            can_uninstall: true,
+            blocked_reason: None,
+            impact: UninstallImpact {
+                target_uid: app.uid.clone(),
+                command: argv,
+                additional_packages_removed: Vec::new(),
+                leftover_data_paths,
+                warnings: Vec::new(),
+                requires_typed_confirmation: false,
+            },
+        }
+    }
+
+    #[test]
+    fn provider_cell_is_primary_provider_only() {
+        let mut app = sample_app();
+        app.sources = vec![SourceKind::Dnf, SourceKind::Flatpak];
+        assert_eq!(source_cell_text(&app), "DNF");
+        assert!(!source_cell_text(&app).contains('+'));
+        let desktop = InstalledApp::new(SourceKind::DesktopOnly, "foo.desktop", "Foo");
+        assert_eq!(source_cell_text(&desktop), "Desktop");
+        let local = InstalledApp::new(SourceKind::LocalBin, "foo", "Foo");
+        assert_eq!(source_cell_text(&local), "Local bin");
+        let appimage = InstalledApp::new(SourceKind::AppImage, "foo.AppImage", "Foo");
+        assert_eq!(source_cell_text(&appimage), "AppImage");
+    }
+
+    #[test]
+    fn list_layout_never_overflows_or_drops_columns_unexpectedly() {
+        let mut apps = Vec::new();
+        for i in 0..40 {
+            let source = match i % 4 {
+                0 => SourceKind::Dnf,
+                1 => SourceKind::Flatpak,
+                2 => SourceKind::DesktopOnly,
+                _ => SourceKind::Distrobox,
+            };
+            let long = "very-long-application-name-".repeat(if i % 5 == 0 { 3 } else { 1 });
+            let mut app =
+                InstalledApp::new(source, format!("pkg-{i}"), format!("{long}{i}"));
+            app.description =
+                Some("A description that is long enough to wrap around the columns".to_string());
+            app.version = Some(if i % 3 == 0 {
+                "1.2.3.4.5.6.7.8.9-beta".to_string()
+            } else {
+                "1.0".to_string()
+            });
+            app.size = if i % 2 == 0 {
+                Some("123.4 MiB".to_string())
+            } else {
+                None
+            };
+            apps.push(app);
+        }
+        let filtered: Vec<usize> = (0..apps.len()).collect();
+        let pinned = vec![apps[0].uid.clone()];
+        for width in 3..=220usize {
+            let layout = plan_list_layout(&apps, &filtered, &pinned, width);
+            let mut used = 2 + layout.name_w;
+            if layout.desc_w >= 10 {
+                used += 2 + layout.desc_w;
+            }
+            if layout.src_w > 0 {
+                used += 2 + layout.src_w;
+            }
+            if layout.ver_w > 0 {
+                used += 2 + layout.ver_w;
+            }
+            if layout.size_w > 0 {
+                used += 2 + layout.size_w;
+            }
+            assert!(
+                used <= width,
+                "layout overflows at width {width}: used={used} layout={layout:?}"
+            );
+            assert!(layout.name_w >= 1);
+        }
+        let wide = plan_list_layout(&apps, &filtered, &pinned, 200);
+        assert!(
+            wide.desc_w >= 10,
+            "description column missing at 200 cols: {wide:?}"
+        );
+        assert!(wide.size_w > 0, "size column missing at 200 cols: {wide:?}");
+        let narrow = plan_list_layout(&apps, &filtered, &pinned, 30);
+        assert!(narrow.name_w >= 8, "name squeezed at 30 cols: {narrow:?}");
+    }
+
+    #[test]
+    fn rendered_list_columns_align_across_rows_at_multiple_widths() {
+        let mut state = test_state();
+        state.apps = (0..30)
+            .map(|i| {
+                let source = match i % 5 {
+                    0 => SourceKind::Dnf,
+                    1 => SourceKind::Flatpak,
+                    2 => SourceKind::AppImage,
+                    3 => SourceKind::DesktopOnly,
+                    _ => SourceKind::LocalBin,
+                };
+                let name = format!(
+                    "{}-{i}",
+                    "application".repeat(if i % 3 == 0 { 7 } else { 1 })
+                );
+                let mut app = InstalledApp::new(source, format!("pkg{i}"), name);
+                app.version = Some(format!("1.{i}"));
+                app.description = Some("Some description text that is available for rows".to_string());
+                app
+            })
+            .collect();
+        state.meta = Some(InventoryMeta {
+            total: 30,
+            duration_ms: 5,
+            providers_available: 5,
+        });
+        let filtered = state.filtered_indices();
+        state.sync_selection(&filtered);
+        for (w, h) in [(80u16, 24u16), (120, 35), (200, 50)] {
+            let text = render_to_text(&mut state, w, h);
+            let lines: Vec<&str> = text.lines().collect();
+            let area = state.pane_areas.list;
+            let mut positions = Vec::new();
+            for row in area.y..area.y + area.height {
+                let cells: Vec<char> = lines[row as usize].chars().collect();
+                let start = area.x as usize;
+                let end = (area.x + area.width) as usize;
+                if end > cells.len() || start >= end {
+                    continue;
+                }
+                let slice: String = cells[start..end].iter().collect();
+                if let Some(pos) = slice.find("DNF") {
+                    positions.push(slice[..pos].chars().count());
+                }
+            }
+            assert!(
+                positions.len() >= 4,
+                "expected several DNF rows at {w}x{h}, got {positions:?}\n{text}"
+            );
+            assert!(
+                positions.windows(2).all(|pair| pair[0] == pair[1]),
+                "provider column shifted at {w}x{h}: {positions:?}\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn renders_wide_unicode_names_and_descriptions_without_panicking() {
+        let mut state = test_state();
+        let mut app = InstalledApp::new(
+            SourceKind::Flatpak,
+            "com.example.宽字符",
+            "应用🚀管理器测试名称很长很长",
+        )
+        .with_version("版本１２３")
+        .with_size("１２.３ MB")
+        .with_description("这是一个很长的描述，用于测试终端宽字符换行和对齐是否正常。");
+        app.sources = vec![SourceKind::Flatpak];
+        state.apps = vec![app];
+        state.meta = Some(InventoryMeta {
+            total: 1,
+            duration_ms: 1,
+            providers_available: 1,
+        });
+        for (w, h) in [(40u16, 15u16), (60, 20), (80, 24), (140, 40), (200, 50)] {
+            let text = render_to_text(&mut state, w, h);
+            assert!(text.contains("Applications"), "missing list at {w}x{h}");
+        }
+        state.inspect_open = true;
+        let _ = render_to_text(&mut state, 60, 20);
+    }
+
+    #[test]
+    fn help_modal_scrolls_to_reveal_clipped_text_and_resets() {
+        let mut state = test_state();
+        state.terminal_width = 60;
+        handle_main_key(&mut state, KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
+        let top = render_to_text(&mut state, 60, 20);
+        assert!(top.contains("Help & shortcuts"));
+        assert!(top.contains("Navigation"));
+        assert!(
+            !top.contains("escalated via pkexec"),
+            "end of help should be below the fold:\n{top}"
+        );
+        assert!(state.modal_max_scroll > 0, "help should be scrollable");
+        handle_key(&mut state, KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        let bottom = render_to_text(&mut state, 60, 20);
+        assert!(
+            bottom.contains("escalated via pkexec"),
+            "End should reveal the help tail:\n{bottom}"
+        );
+        handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(state.modal, Modal::None));
+        handle_main_key(&mut state, KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
+        assert_eq!(state.modal_scroll, 0);
+        assert!(render_to_text(&mut state, 60, 20).contains("Navigation"));
+    }
+
+    #[test]
+    fn guide_modal_scrolls_long_cards() {
+        let mut state = test_state();
+        state.terminal_width = 60;
+        handle_main_key(&mut state, KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
+        let top = render_to_text(&mut state, 60, 20);
+        assert!(top.contains("Quick Guide · card 1/4"));
+        assert!(
+            !top.contains("Source and type badges"),
+            "later bullet should be below the fold:\n{top}"
+        );
+        assert!(state.modal_max_scroll > 0);
+        handle_key(&mut state, KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        let bottom = render_to_text(&mut state, 60, 20);
+        assert!(
+            bottom.contains("Source and type badges"),
+            "scrolling should reveal later guide content:\n{bottom}"
+        );
+    }
+
+    #[test]
+    fn uninstall_preview_shows_more_output_and_scrolls() {
+        let app = sample_app();
+        let output = (1..=40)
+            .map(|i| format!("Transaction line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let plan = sample_uninstall_plan(
+            &app,
+            output,
+            vec![PathBuf::from("/home/user/.config/example")],
+        );
+        let lines = preview_lines(&app, &plan);
+        let text = lines_text(&lines);
+        for i in [1, 6, 10, 32] {
+            assert!(
+                text.contains(&format!("Transaction line {i}")),
+                "dry-run line {i} missing:\n{text}"
+            );
+        }
+        assert!(text.contains("8 more dry-run output line(s) not shown"));
+
+        let mut state = test_state();
+        state.modal = Modal::Preview {
+            app,
+            plan,
+            typed: String::new(),
+            error: None,
+            purge_data: false,
+        };
+        let top = render_to_text(&mut state, 60, 20);
+        assert!(top.contains("Uninstall preview"));
+        assert!(top.contains("Also remove user data/config"));
+        assert!(
+            top.contains("Trash") && !top.contains("to Trash)"),
+            "wrapped preview footer should stay on one line:\n{top}"
+        );
+        assert!(state.modal_max_scroll > 0);
+        handle_key(&mut state, KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        let bottom = render_to_text(&mut state, 60, 20);
+        assert!(
+            bottom.contains("After removal") && bottom.contains("verify."),
+            "End should reveal the preview tail:\n{bottom}"
+        );
+        assert!(matches!(state.modal, Modal::Preview { .. }));
+    }
+
+    #[test]
+    fn footer_keeps_all_hints_and_top_bar_updates_pill_at_narrow_widths() {
+        let mut state = test_state();
+        for (w, h) in [(60u16, 20u16), (80, 24), (100, 30)] {
+            let text = render_to_text(&mut state, w, h);
+            let footer: String = text
+                .lines()
+                .rev()
+                .take(2)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                footer.contains("Uninstall") && footer.contains("Help") && footer.contains("Quit"),
+                "footer hints missing at {w}x{h}:\n{footer}"
+            );
+            let top = text.lines().next().unwrap_or_default();
+            assert!(
+                top.contains("1 update"),
+                "updates pill missing at {w}x{h}: {top}"
+            );
+            assert!(!text.contains(" +1"), "legacy +1 suffix rendered at {w}x{h}");
+            assert!(
+                !text.contains("…  …"),
+                "double ellipsis placeholder rendered at {w}x{h}"
+            );
+        }
+    }
+
+    #[test]
+    fn banner_truncates_message_but_keeps_dismiss_hint() {
+        let mut state = test_state();
+        state.banner.whats_new = true;
+        let text = render_to_text(&mut state, 60, 20);
+        let line = text
+            .lines()
+            .find(|line| line.contains("Almari updated"))
+            .expect("banner line missing");
+        assert!(line.contains('…'), "banner message should be truncated:\n{line}");
+        assert!(
+            line.contains("Esc dismiss · W What's New"),
+            "banner dismiss hint missing:\n{line}"
+        );
+    }
+
+    #[test]
+    fn update_all_modal_wraps_and_scrolls_long_groups() {
+        let mut state = test_state();
+        state.apps = (0..12)
+            .map(|i| {
+                let mut app = sample_app();
+                app.uid = format!("flatpak:org.example.App{i}");
+                app.id = format!("org.example.App{i}");
+                app.name = format!("Example Application Number {i}");
+                app
+            })
+            .collect();
+        let plan = build_update_all_plan(&state.apps, &state.config.pinned_uids);
+        state.modal = Modal::UpdateAll { plan };
+        let top = render_to_text(&mut state, 60, 20);
+        assert!(top.contains("Update All"));
+        assert!(top.contains("Enter run grouped updates"));
+        assert!(top.contains("Esc cancel"));
+        assert!(state.modal_max_scroll > 0, "long Update All plan should scroll:\n{top}");
+        handle_key(&mut state, KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        let _ = render_to_text(&mut state, 60, 20);
+        assert_eq!(state.modal_scroll, state.modal_max_scroll);
+    }
+
+    #[test]
+    fn tiny_terminals_render_every_modal_without_panicking() {
+        let mut state = test_state();
+        let app = sample_app();
+        let plan = sample_uninstall_plan(&app, "line\n".repeat(30), vec![]);
+        let update_plan = build_update_plan(&app, &state.config);
+        let all_plan = build_update_all_plan(&state.apps, &state.config.pinned_uids);
+        let modals = vec![
+            Modal::None,
+            Modal::Message {
+                title: "Help".to_string(),
+                body: HELP_TEXT.to_string(),
+            },
+            Modal::Guide { index: 0 },
+            Modal::Preview {
+                app: app.clone(),
+                plan,
+                typed: String::new(),
+                error: None,
+                purge_data: false,
+            },
+            Modal::UpdateConfirm { plan: update_plan },
+            Modal::UpdateAll { plan: all_plan },
+        ];
+        for modal in modals {
+            state.modal = modal;
+            for (w, h) in [(20u16, 8u16), (30, 10), (40, 15), (60, 20)] {
+                let _ = render_to_text(&mut state, w, h);
+            }
+        }
+        state.modal = Modal::None;
+        state.inspect_open = true;
+        for (w, h) in [(20u16, 8u16), (30, 10), (40, 15), (60, 20)] {
+            let _ = render_to_text(&mut state, w, h);
+        }
     }
 
     #[test]

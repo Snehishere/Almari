@@ -196,10 +196,11 @@ frontends over the same core engine:
   (`almari changelog`, What's New dialogs), and orphaned `.desktop`/broken
   `~/.local/bin` symlink detection with Trash-based cleanup.
 - **Fixture-tested parsers**: 181 core unit tests, 10 provider-parser integration
-  tests, 5 CLI tests and 12 TUI tests (including `TestBackend` render checks at
-  140×40 and 80×24, sidebar overflow hints, mouse clicks/wheel and scrolling) run
-  against synthetic fixtures covering every provider output format — no real host
-  data in tests.
+  tests, 5 CLI tests and 23 TUI tests (including `TestBackend` render checks across
+  wide, compact and tiny terminals, column alignment, wide Unicode text, modal
+  scrolling, multi-row footers, sidebar overflow hints, mouse clicks/wheel and
+  scrolling) run against synthetic fixtures covering every provider output
+  format — no real host data in tests.
 
 ## Repository layout
 
@@ -671,12 +672,14 @@ cargo test --workspace
   broken `.desktop`/symlink detection, and cache snapshots with provider reports.
 - `crates/cli`: 5 tests covering argument parsing (global flags, uninstall options,
   v0.2.0 subcommands and flags), filter building and sort validation.
-- `crates/tui`: 12 tests covering the Updates/Pinned/Broken chip filters, sort
+- `crates/tui`: 23 tests covering the Updates/Pinned/Broken chip filters, sort
   cycling, v0.2.0 detail metadata/update rendering, update-plan lines with the Arch
   partial-upgrade warning, data-path selection, sidebar source filtering and
-  and filter/source cycling, `TestBackend` render smoke tests of the wide (140×40)
-  and narrow (80×24) layouts, modals and contextual footer, the sidebar overflow
-  hint, mouse clicks and wheel scrolling.
+  filter/source cycling, primary-provider-only cells and GUI-matched source colors,
+  `TestBackend` render checks across wide (200×50/140×40), compact (80×24/60×20)
+  and tiny terminals, column alignment and wide Unicode text, scrollable
+  Help/Guide/Details/Preview/Update All modals, banner truncation, multi-row
+  contextual footers, the sidebar overflow hint, mouse clicks and wheel scrolling.
 - `crates/gui`: `cargo check`/`cargo build` with no unit tests (UI logic lives in
   the core library).
 
