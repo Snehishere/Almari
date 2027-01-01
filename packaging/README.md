@@ -60,8 +60,7 @@ release asset (used by the built-in self-updater to verify downloads).
 
 The `v0.3.0` checksum entries in `aur/PKGBUILD` (both release tarballs, from
 the release `SHA256SUMS` asset) and `homebrew/almari.rb` (the `v0.3.0` tag
-source archive) are `SKIP` placeholders until the release is published. Update
-them with the digests from the new release assets and archive.
+source archive) are pinned to the published release digests.
 
 ## Arch Linux AUR — `aur/PKGBUILD`
 
