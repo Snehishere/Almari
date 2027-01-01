@@ -7,3 +7,11 @@
 *.tar.gz
 *.AppImage
 packaging/cargo-sources.json
+
+# Editor / OS junk
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

@@ -55,6 +55,7 @@
 - [Contributing](#contributing)
 - [Security](#security)
 - [License](#license)
+- [Star History](#star-history)
 
 ## Demo
 
@@ -71,16 +72,7 @@ Works on every Linux distribution — GUI, TUI, and CLI, with no `sudo` required
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Snehishere/Almari/main/install.sh | sh
 ```
-## Star History
 
-<a href="https://www.star-history.com/?repos=Snehishere%2FAlmari&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Snehishere/Almari&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Snehishere/Almari&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Snehishere/Almari&type=date&legend=top-left" />
- </picture>
-</a>
- 
 The installer detects `x86_64` or `aarch64`, downloads the matching latest release
 archive, and installs:
 
@@ -96,7 +88,7 @@ After installation, open your app launcher and search for **Almari**, or run
 > Fedora 40+, current Arch and openSUSE). The CLI, TUI, and core engine have no GTK
 > dependency.
 
-### Native packages — v0.3.0 downloads
+### Native packages
 
 Prebuilt **v0.3.0** packages for every supported distribution and architecture are
 attached to the [v0.3.0 release](https://github.com/Snehishere/Almari/releases/tag/v0.3.0)
@@ -742,8 +734,9 @@ CI runs the same workspace build and test suite on every push and pull request; 
   used only when no trash tool exists and is called out in the result.
 - **Packaging manifests**: the `v0.3.0` AUR checksums and Homebrew source archive
   `sha256` are `SKIP` placeholders until the v0.3.0 release is published. Replace
-  them with the digests from the release `SHA256SUMS` asset and tag archive. Offline builds (Homebrew/Flatpak) still need vendored
-  Cargo crates where noted in [`packaging/README.md`](packaging/README.md).
+  them with the digests from the release `SHA256SUMS` asset and tag archive.
+  Offline builds (Homebrew/Flatpak) still need vendored Cargo crates where noted
+  in [`packaging/README.md`](packaging/README.md).
   The Fedora COPR spec builds with
   `cargo build --locked`, so the COPR build environment needs access to the
   crates in `Cargo.lock` (or a vendor tarball).
@@ -770,3 +763,12 @@ process.
 
 Almari is free and open source software, released under the [MIT License](LICENSE).
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=Snehishere%2FAlmari&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Snehishere/Almari&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Snehishere/Almari&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Snehishere/Almari&type=date&legend=top-left" />
+ </picture>
+</a>

@@ -2383,7 +2383,7 @@ fn timestamp_compact() -> String {
 }
 
 // ---------------------------------------------------------------------------
-// v0.2.0: updates, pinning, self-update, snapshots, guide, preferences
+// Updates, pinning, self-update, snapshots, guide and preferences
 // ---------------------------------------------------------------------------
 
 fn persist_state_update<F>(ctx: &Rc<Ctx>, update: F)
